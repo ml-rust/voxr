@@ -6,6 +6,12 @@ Each release must have a non-empty section here before it can be tagged — `.gi
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-11-29
+
+### Breaking
+
+- `numr`, `boostr`: Requires `numr 1.0` and `boostr 0.12`. Update callers to those versions.
+
 ## [0.9.2] - 2026-11-16
 
 ### Fixed
