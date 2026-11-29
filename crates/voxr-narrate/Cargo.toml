@@ -46,10 +46,10 @@ sha1 = "0.11"
 voxr = { path = "../voxr", version = "0.9.2", default-features = false }
 # `WhisperTranscriber` and the Kokoro, VITS and VoxCPM2 adapters: the
 # runtime and client a checkpoint runs on.
-numr = { version = "0.15", optional = true }
+numr = { version = "1.0", optional = true }
 # The Kokoro, VITS and VoxCPM2 adapters name the model and client types in
 # the bounds of voxr's engines.
-boostr = { version = "0.11", optional = true, default-features = false }
+boostr = { version = "0.12", optional = true, default-features = false }
 
 [dev-dependencies]
 tempfile = "3"
