@@ -27,15 +27,13 @@ use crate::error::{Error, Result};
 use crate::eval::{ErrorRate, canonical_character_error_rate, canonical_word_error_rate};
 #[cfg(feature = "vad")]
 use crate::vad::{SpeechSegment, VadSegmentOptions, speech_timestamps};
-use crate::whisper::{TranscribeOptions, WhisperBundle};
+use crate::whisper::{TranscribeOptions, WhisperBundle, WhisperClient};
 #[cfg(feature = "vad")]
 use boostr::model::audio::vad::SileroVad;
+use boostr::quant::traits::DequantOps;
 use numr::dtype::DType;
-use numr::ops::{
-    ActivationOps, BinaryOps, ConditionalOps, ConvOps, IndexingOps, MatmulOps, NormalizationOps,
-    ReduceOps, ScalarOps, ShapeOps, TensorOps, TypeConversionOps, UnaryOps,
-};
-use numr::runtime::{Runtime, RuntimeClient};
+use numr::ops::{ShapeOps, TypeConversionOps};
+use numr::runtime::Runtime;
 
 /// Sample rate Whisper's mel front end is defined at.
 pub const WHISPER_RATE: usize = 16_000;
@@ -43,42 +41,13 @@ pub const WHISPER_RATE: usize = 16_000;
 pub const WHISPER_WINDOW_SECS: usize = 30;
 
 /// Client bounds [`WhisperBundle::transcribe`] needs, plus the cast used at
-/// load. One alias so callers name one bound instead of thirteen.
-pub trait IntelligibilityClient<R: Runtime>:
-    RuntimeClient<R>
-    + TensorOps<R>
-    + ScalarOps<R>
-    + MatmulOps<R>
-    + BinaryOps<R>
-    + ActivationOps<R>
-    + NormalizationOps<R>
-    + ConvOps<R>
-    + ReduceOps<R>
-    + ShapeOps<R>
-    + UnaryOps<R>
-    + ConditionalOps<R>
-    + IndexingOps<R>
-    + TypeConversionOps<R>
-{
-}
+/// load. One alias over [`WhisperClient`] so callers name one bound.
+pub trait IntelligibilityClient<R: Runtime>: WhisperClient<R> {}
 
 impl<R, C> IntelligibilityClient<R> for C
 where
     R: Runtime,
-    C: RuntimeClient<R>
-        + TensorOps<R>
-        + ScalarOps<R>
-        + MatmulOps<R>
-        + BinaryOps<R>
-        + ActivationOps<R>
-        + NormalizationOps<R>
-        + ConvOps<R>
-        + ReduceOps<R>
-        + ShapeOps<R>
-        + UnaryOps<R>
-        + ConditionalOps<R>
-        + IndexingOps<R>
-        + TypeConversionOps<R>,
+    C: WhisperClient<R>,
 {
 }
 
@@ -102,12 +71,15 @@ pub struct IntelligibilityScorer<R: Runtime> {
 }
 
 impl<R: Runtime<DType = DType>> IntelligibilityScorer<R> {
-    /// Load `whisper_dir` (HF layout) as F32 on `device`.
+    /// Load `whisper_dir` (SafeTensors or GGUF) as F32 on `device`.
     pub fn from_dir<C: TypeConversionOps<R>>(
         whisper_dir: &Path,
         device: &R::Device,
         client: &C,
-    ) -> Result<Self> {
+    ) -> Result<Self>
+    where
+        R::Client: ShapeOps<R> + DequantOps<R>,
+    {
         let bundle =
             WhisperBundle::<R>::from_dir_with_dtype(whisper_dir, device, client, DType::F32)?;
         Ok(Self::new(bundle))
@@ -148,7 +120,7 @@ impl<R: Runtime<DType = DType>> IntelligibilityScorer<R> {
     ) -> Result<Intelligibility>
     where
         C: IntelligibilityClient<R>,
-        R::Client: TensorOps<R> + ScalarOps<R> + ConvOps<R> + ReduceOps<R> + BinaryOps<R>,
+        R::Client: WhisperClient<R>,
     {
         let opts = TranscribeOptions {
             language,
@@ -180,7 +152,7 @@ impl<R: Runtime<DType = DType>> IntelligibilityScorer<R> {
     ) -> Result<String>
     where
         C: IntelligibilityClient<R>,
-        R::Client: TensorOps<R> + ScalarOps<R> + ConvOps<R> + ReduceOps<R> + BinaryOps<R>,
+        R::Client: WhisperClient<R>,
     {
         let vad = self
             .vad

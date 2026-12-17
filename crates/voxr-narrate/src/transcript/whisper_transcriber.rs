@@ -5,14 +5,10 @@
 use std::path::Path;
 
 use numr::dtype::DType;
-use numr::ops::{
-    ActivationOps, BinaryOps, ConditionalOps, ConvOps, IndexingOps, MatmulOps, NormalizationOps,
-    ReduceOps, ScalarOps, ShapeOps, SortingOps, StatisticalOps, TensorOps, TypeConversionOps,
-    UnaryOps,
-};
+use numr::ops::{SortingOps, StatisticalOps};
 use numr::runtime::Runtime;
 use numr::runtime::cpu::{CpuDevice, CpuRuntime};
-use voxr::WhisperBundle;
+use voxr::{WhisperBundle, WhisperClient};
 
 use super::envelope::TRANSCRIPT_RATE;
 use super::transcriber::{DEFAULT_LANGUAGE, Transcriber};
@@ -50,7 +46,7 @@ impl WhisperTranscriber<CpuRuntime> {
 
 impl<R: Runtime<DType = DType>> WhisperTranscriber<R>
 where
-    R::Client: TypeConversionOps<R>,
+    R::Client: WhisperClient<R>,
 {
     /// Loads the checkpoint in `dir` on `device`.
     ///
@@ -122,20 +118,7 @@ impl<'a, R: Runtime<DType = DType>> WhisperWords<'a, R> {
 
 impl<R: Runtime<DType = DType>> Transcriber for WhisperWords<'_, R>
 where
-    R::Client: TensorOps<R>
-        + ScalarOps<R>
-        + MatmulOps<R>
-        + BinaryOps<R>
-        + ActivationOps<R>
-        + NormalizationOps<R>
-        + ConvOps<R>
-        + ReduceOps<R>
-        + ShapeOps<R>
-        + UnaryOps<R>
-        + ConditionalOps<R>
-        + IndexingOps<R>
-        + StatisticalOps<R>
-        + SortingOps<R>,
+    R::Client: WhisperClient<R> + StatisticalOps<R> + SortingOps<R>,
 {
     /// The words Whisper hears in `samples`, read in `language`, else in
     /// [`DEFAULT_LANGUAGE`]. An english-only checkpoint ignores the
@@ -167,20 +150,7 @@ where
 
 impl<R: Runtime<DType = DType>> Transcriber for WhisperTranscriber<R>
 where
-    R::Client: TensorOps<R>
-        + ScalarOps<R>
-        + MatmulOps<R>
-        + BinaryOps<R>
-        + ActivationOps<R>
-        + NormalizationOps<R>
-        + ConvOps<R>
-        + ReduceOps<R>
-        + ShapeOps<R>
-        + UnaryOps<R>
-        + ConditionalOps<R>
-        + IndexingOps<R>
-        + StatisticalOps<R>
-        + SortingOps<R>,
+    R::Client: WhisperClient<R> + StatisticalOps<R> + SortingOps<R>,
 {
     /// The words Whisper hears in `samples`: [`WhisperWords`] over this
     /// checkpoint.

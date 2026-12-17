@@ -95,16 +95,15 @@ use std::path::{Path, PathBuf};
 use boostr::model::audio::vad::SileroVad;
 use boostr::model::audio::voxcpm::VoxCpmClient;
 use numr::dtype::DType;
-use numr::ops::{BinaryOps, ConvOps, ReduceOps, ScalarOps, TensorOps, TypeConversionOps, UnaryOps};
 use numr::runtime::Runtime;
 use numr::runtime::cpu::{CpuClient, CpuDevice, CpuRuntime};
 #[cfg(feature = "cuda")]
 use numr::runtime::cuda::{CudaClient, CudaDevice, CudaRuntime};
-use voxr::VadSegmentOptions;
 use voxr::tts_eval::{
     F0Stats, IntelligibilityClient, IntelligibilityScorer, RowScore, Summary, Thresholds,
     TimbreScorer, pace, signal_stats, timbre_proxy, violations,
 };
+use voxr::{VadSegmentOptions, WhisperClient};
 
 // Sibling modules: the shared JSONL sink, the two input readers, and the
 // stderr report.
@@ -324,13 +323,7 @@ fn run_gate<R, C>(
 where
     R: Runtime<DType = DType>,
     C: IntelligibilityClient<R> + VoxCpmClient<R>,
-    R::Client: TensorOps<R>
-        + ScalarOps<R>
-        + ConvOps<R>
-        + ReduceOps<R>
-        + BinaryOps<R>
-        + UnaryOps<R>
-        + TypeConversionOps<R>,
+    R::Client: WhisperClient<R>,
 {
     eprintln!("loading {} ...", args.whisper.display());
     let long_clip_vad = SileroVad::<R>::from_safetensors(&args.vad, device)?;

@@ -49,15 +49,13 @@
 use std::path::{Path, PathBuf};
 
 use numr::dtype::DType;
-use numr::ops::{
-    ActivationOps, BinaryOps, ConditionalOps, ConvOps, IndexingOps, MatmulOps, NormalizationOps,
-    ReduceOps, ScalarOps, ShapeOps, TensorOps, TypeConversionOps, UnaryOps,
-};
+use numr::runtime::Runtime;
 use numr::runtime::cpu::{CpuClient, CpuDevice, CpuRuntime};
 #[cfg(feature = "cuda")]
 use numr::runtime::cuda::{CudaClient, CudaDevice, CudaRuntime};
-use numr::runtime::{Runtime, RuntimeClient};
-use voxr::{TranscribeOptions, WhisperBundle, decode_audio, extension_hint, to_mono_at_rate};
+use voxr::{
+    TranscribeOptions, WhisperBundle, WhisperClient, decode_audio, extension_hint, to_mono_at_rate,
+};
 
 /// Sample rate Whisper's mel front end is defined at.
 const WHISPER_RATE: u32 = 16000;
@@ -223,21 +221,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 fn run<R, C>(args: &Args, device: &R::Device, client: &C) -> Result<(), Box<dyn std::error::Error>>
 where
     R: Runtime<DType = DType>,
-    C: RuntimeClient<R>
-        + TensorOps<R>
-        + ScalarOps<R>
-        + MatmulOps<R>
-        + BinaryOps<R>
-        + ActivationOps<R>
-        + NormalizationOps<R>
-        + ConvOps<R>
-        + ReduceOps<R>
-        + ShapeOps<R>
-        + UnaryOps<R>
-        + ConditionalOps<R>
-        + IndexingOps<R>
-        + TypeConversionOps<R>,
-    R::Client: TensorOps<R> + ScalarOps<R> + ConvOps<R> + ReduceOps<R> + BinaryOps<R>,
+    C: WhisperClient<R>,
+    R::Client: WhisperClient<R>,
 {
     eprintln!("loading {} ...", args.model.display());
     // Whisper's mel spectrogram is built in F32 and numr's ops require the
@@ -288,20 +273,8 @@ fn transcribe_one<R, C>(
 ) -> Result<String, Box<dyn std::error::Error>>
 where
     R: Runtime<DType = DType>,
-    C: RuntimeClient<R>
-        + TensorOps<R>
-        + ScalarOps<R>
-        + MatmulOps<R>
-        + BinaryOps<R>
-        + ActivationOps<R>
-        + NormalizationOps<R>
-        + ConvOps<R>
-        + ReduceOps<R>
-        + ShapeOps<R>
-        + UnaryOps<R>
-        + ConditionalOps<R>
-        + IndexingOps<R>,
-    R::Client: TensorOps<R> + ScalarOps<R> + ConvOps<R> + ReduceOps<R> + BinaryOps<R>,
+    C: WhisperClient<R>,
+    R::Client: WhisperClient<R>,
 {
     let (samples, native_rate, native_frames) = load_audio(path)?;
     eprintln!(

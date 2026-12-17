@@ -7,7 +7,7 @@ use crate::corpus::options::{CorpusOptions, TextTokenizer, check_max_speech_dura
 use crate::corpus::utterance::{Utterance, pack_utterances_with_layout};
 use crate::error::{Error, Result};
 use crate::vad::{SpeechSegment, speech_timestamps};
-use crate::whisper::{TranscribeOptions, WhisperBundle};
+use crate::whisper::{TranscribeOptions, WhisperBundle, WhisperClient};
 use boostr::model::audio::neucodec::NeuCodecEncoder;
 use boostr::model::audio::neucodec::client::NeuCodecClient;
 use boostr::model::audio::vad::SileroVad;
@@ -294,8 +294,8 @@ impl<R: Runtime<DType = DType>> SpeechCorpusBuilder<R> {
         opts: &CorpusOptions<'_>,
     ) -> Result<Vec<Utterance>>
     where
-        C: NeuCodecClient<R> + MatmulOps<R>,
-        R::Client: NeuCodecClient<R>,
+        C: NeuCodecClient<R> + WhisperClient<R>,
+        R::Client: NeuCodecClient<R> + WhisperClient<R>,
     {
         if opts.sample_rate == 0 {
             return Err(Error::InvalidArgument {

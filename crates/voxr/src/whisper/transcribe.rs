@@ -15,14 +15,11 @@ use crate::vad::SpeechSegment;
 use crate::whisper::bundle::WhisperBundle;
 use crate::whisper::dtw;
 use crate::whisper::words::{self, WordTiming};
-use boostr::model::audio::alignment_matrix;
 use boostr::model::audio::mel::{MelOptions, compute_mel_spectrogram_with};
+use boostr::model::audio::{WhisperClient, alignment_matrix};
 use numr::dtype::DType;
-use numr::ops::{
-    ActivationOps, BinaryOps, ConditionalOps, ConvOps, IndexingOps, MatmulOps, NormalizationOps,
-    ReduceOps, ScalarOps, ShapeOps, SortingOps, StatisticalOps, TensorOps, UnaryOps,
-};
-use numr::runtime::{Runtime, RuntimeClient};
+use numr::ops::{SortingOps, StatisticalOps};
+use numr::runtime::Runtime;
 use numr::tensor::Tensor;
 use splintr::WhisperVariant;
 
@@ -69,6 +66,21 @@ pub struct Transcription {
 }
 
 impl<R: Runtime<DType = DType>> WhisperBundle<R> {
+    /// Compute the Whisper mel spectrogram and return `(mel_values, hop_length)`.
+    ///
+    /// Reuses `self.mel_frontend` when `sample_rate` is 16 kHz, falling back to
+    /// [`compute_mel_spectrogram_with`] for other sample rates.
+    fn compute_mel(&self, samples: &[f32], sample_rate: usize) -> Result<(Vec<f32>, usize)> {
+        if sample_rate == self.mel_frontend.sample_rate() {
+            let mel = self.mel_frontend.compute(samples)?;
+            Ok((mel, self.mel_frontend.options().hop_length))
+        } else {
+            let mel_opts = MelOptions::whisper(self.num_mel_bins, sample_rate);
+            let mel = compute_mel_spectrogram_with(samples, sample_rate, &mel_opts)?;
+            Ok((mel, mel_opts.hop_length))
+        }
+    }
+
     /// Transcribe one utterance. `samples` must be mono at `sample_rate`.
     ///
     /// Audio longer than 30 s is **rejected**, not truncated: Whisper's encoder
@@ -85,20 +97,8 @@ impl<R: Runtime<DType = DType>> WhisperBundle<R> {
         opts: &TranscribeOptions<'_>,
     ) -> Result<Transcription>
     where
-        C: RuntimeClient<R>
-            + TensorOps<R>
-            + ScalarOps<R>
-            + MatmulOps<R>
-            + BinaryOps<R>
-            + ActivationOps<R>
-            + NormalizationOps<R>
-            + ConvOps<R>
-            + ReduceOps<R>
-            + ShapeOps<R>
-            + UnaryOps<R>
-            + ConditionalOps<R>
-            + IndexingOps<R>,
-        R::Client: TensorOps<R> + ScalarOps<R> + ConvOps<R> + ReduceOps<R> + BinaryOps<R>,
+        C: WhisperClient<R>,
+        R::Client: WhisperClient<R>,
     {
         if sample_rate == 0 {
             return Err(Error::InvalidArgument {
@@ -120,8 +120,7 @@ impl<R: Runtime<DType = DType>> WhisperBundle<R> {
             });
         }
 
-        let mel_opts = MelOptions::whisper(self.num_mel_bins, sample_rate);
-        let mel = compute_mel_spectrogram_with(samples, sample_rate, &mel_opts)?;
+        let (mel, _hop_length) = self.compute_mel(samples, sample_rate)?;
         if self.num_mel_bins == 0 || !mel.len().is_multiple_of(self.num_mel_bins) {
             return Err(Error::InvalidArgument {
                 arg: "samples",
@@ -196,22 +195,8 @@ impl<R: Runtime<DType = DType>> WhisperBundle<R> {
         opts: &TranscribeOptions<'_>,
     ) -> Result<(Transcription, Vec<WordTiming>)>
     where
-        C: RuntimeClient<R>
-            + TensorOps<R>
-            + ScalarOps<R>
-            + MatmulOps<R>
-            + BinaryOps<R>
-            + ActivationOps<R>
-            + NormalizationOps<R>
-            + ConvOps<R>
-            + ReduceOps<R>
-            + ShapeOps<R>
-            + UnaryOps<R>
-            + ConditionalOps<R>
-            + IndexingOps<R>
-            + StatisticalOps<R>
-            + SortingOps<R>,
-        R::Client: TensorOps<R> + ScalarOps<R> + ConvOps<R> + ReduceOps<R> + BinaryOps<R>,
+        C: WhisperClient<R> + StatisticalOps<R> + SortingOps<R>,
+        R::Client: WhisperClient<R>,
     {
         let alignment_heads =
             self.generation
@@ -245,8 +230,7 @@ impl<R: Runtime<DType = DType>> WhisperBundle<R> {
             });
         }
 
-        let mel_opts = MelOptions::whisper(self.num_mel_bins, sample_rate);
-        let mel = compute_mel_spectrogram_with(samples, sample_rate, &mel_opts)?;
+        let (mel, hop_length) = self.compute_mel(samples, sample_rate)?;
         if self.num_mel_bins == 0 || !mel.len().is_multiple_of(self.num_mel_bins) {
             return Err(Error::InvalidArgument {
                 arg: "samples",
@@ -306,7 +290,7 @@ impl<R: Runtime<DType = DType>> WhisperBundle<R> {
         // deprecated-fallback formula (`len(raw_speech) // hop_length`):
         // `alignment_matrix` halves this itself to land on the encoder's
         // downsampled frame count, so the raw count is passed through as-is.
-        let num_frames = samples.len() / mel_opts.hop_length;
+        let num_frames = samples.len() / hop_length;
         let prefix_len = prompt.len();
 
         let matrix = alignment_matrix(
@@ -349,19 +333,8 @@ impl<R: Runtime<DType = DType>> WhisperBundle<R> {
     /// english-only checkpoint, which carries no language block to pick from.
     pub fn detect_language<C>(&self, client: &C, encoded: &Tensor<R>) -> Result<&'static str>
     where
-        C: RuntimeClient<R>
-            + TensorOps<R>
-            + ScalarOps<R>
-            + MatmulOps<R>
-            + BinaryOps<R>
-            + ActivationOps<R>
-            + NormalizationOps<R>
-            + ReduceOps<R>
-            + ShapeOps<R>
-            + UnaryOps<R>
-            + ConditionalOps<R>
-            + IndexingOps<R>,
-        R::Client: TensorOps<R> + ScalarOps<R>,
+        C: WhisperClient<R>,
+        R::Client: WhisperClient<R>,
     {
         let candidates = self.language_token_ids();
         if candidates.is_empty() {
@@ -416,20 +389,8 @@ impl<R: Runtime<DType = DType>> WhisperBundle<R> {
         opts: &TranscribeOptions<'_>,
     ) -> Result<Vec<Transcription>>
     where
-        C: RuntimeClient<R>
-            + TensorOps<R>
-            + ScalarOps<R>
-            + MatmulOps<R>
-            + BinaryOps<R>
-            + ActivationOps<R>
-            + NormalizationOps<R>
-            + ConvOps<R>
-            + ReduceOps<R>
-            + ShapeOps<R>
-            + UnaryOps<R>
-            + ConditionalOps<R>
-            + IndexingOps<R>,
-        R::Client: TensorOps<R> + ScalarOps<R> + ConvOps<R> + ReduceOps<R> + BinaryOps<R>,
+        C: WhisperClient<R>,
+        R::Client: WhisperClient<R>,
     {
         let mut out = Vec::with_capacity(segments.len());
         for (i, seg) in segments.iter().enumerate() {

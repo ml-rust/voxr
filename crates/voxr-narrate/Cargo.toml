@@ -70,10 +70,12 @@ vits = ["voxr/vits", "dep:numr", "dep:boostr"]
 voxcpm = ["voxr/voxcpm", "dep:numr", "dep:boostr"]
 # The CUDA runtime for Whisper, Kokoro, VITS and VoxCPM2.
 cuda = ["voxr/cuda", "dep:numr", "numr/cuda"]
+# The WebGPU runtime for Whisper, Kokoro, VITS and VoxCPM2.
+wgpu = ["voxr/wgpu", "dep:numr", "numr/wgpu"]
 
 [package.metadata.docs.rs]
 # docs.rs has no CUDA toolkit, so `cuda` stays off.
-features = ["whisper", "stretch", "kokoro", "vits", "voxcpm"]
+features = ["whisper", "stretch", "kokoro", "vits", "voxcpm", "wgpu"]
 
 [[test]]
 name = "narration_oracle"

@@ -109,9 +109,12 @@ pub use wav::{
     encode_wav_pcm16, encode_wav_pcm16_values, to_mono, wav_stream_header_f32,
     wav_stream_header_pcm16,
 };
+#[cfg(all(feature = "whisper", feature = "wgpu"))]
+pub use whisper::WhisperBackend;
 #[cfg(feature = "whisper")]
 pub use whisper::{
-    TranscribeOptions, Transcription, WhisperBundle, WhisperGenerationConfig, WordTiming,
+    TranscribeOptions, Transcription, WhisperBundle, WhisperClient, WhisperGenerationConfig,
+    WordTiming,
 };
 
 #[cfg(all(test, feature = "decode"))]

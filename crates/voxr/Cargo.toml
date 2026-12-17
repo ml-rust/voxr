@@ -159,6 +159,7 @@ neucodec = ["boostr/neucodec"]
 corpus = ["whisper", "vad", "boostr/neucodec", "decode"]
 # Backend pass-through for the examples that pick a device at run time.
 cuda = ["boostr/cuda"]
+wgpu = ["boostr/wgpu", "numr/wgpu"]
 f16 = ["boostr/f16"]
 
 [package.metadata.docs.rs]
@@ -178,6 +179,7 @@ features = [
   "clap",
   "neucodec",
   "corpus",
+  "wgpu",
   "f16",
 ]
 

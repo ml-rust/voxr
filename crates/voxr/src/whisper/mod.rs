@@ -6,9 +6,14 @@
 
 pub mod bundle;
 pub mod dtw;
+#[cfg(feature = "wgpu")]
+pub mod runtime;
 pub mod transcribe;
 pub mod words;
 
+pub use boostr::model::audio::WhisperClient;
 pub use bundle::{WhisperBundle, WhisperGenerationConfig};
+#[cfg(feature = "wgpu")]
+pub use runtime::WhisperBackend;
 pub use transcribe::{TranscribeOptions, Transcription};
 pub use words::WordTiming;
