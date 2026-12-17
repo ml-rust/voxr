@@ -3,6 +3,7 @@
 use biquad::{Biquad, Coefficients, DirectForm2Transposed, Q_BUTTERWORTH_F64, Type};
 
 use super::denoise::{DenoiseOptions, denoise, denoise_with_profile, noise_floor_dbfs};
+use super::highpass::HighpassFilter;
 use super::limiter::{LimiterOptions, LimiterReport, limit};
 use super::loudness::{integrated_lufs, peak_dbfs};
 use crate::error::{Error, Result};
@@ -147,19 +148,28 @@ pub fn enhance_with_noise_profile(
     let rate_f = rate as f64;
     let mut work = samples.to_vec();
 
-    let mut noise = noise_clip.map(|c| c.to_vec());
+    let mut filtered_noise = None;
     if opts.highpass_hz > 0.0 {
-        let hp = design(Type::HighPass, rate_f, opts.highpass_hz, "highpass_hz")?;
-        filter(hp, &mut work);
+        let mut hp = HighpassFilter::new(rate, opts.highpass_hz).map_err(|err| match err {
+            Error::InvalidArgument { reason, .. } => Error::InvalidArgument {
+                arg: "highpass_hz",
+                reason,
+            },
+            other => other,
+        })?;
+        hp.process_in_place(&mut work);
         // A fresh section per buffer: carrying filter state across two
         // independent buffers puts a transient at the start of the second.
-        if let Some(n) = noise.as_mut() {
-            filter(hp, n);
+        if opts.denoise.is_some()
+            && let Some(clip) = noise_clip
+        {
+            hp.reset();
+            filtered_noise = Some(hp.process_chunk(clip));
         }
     }
 
     if let Some(d) = opts.denoise {
-        work = match noise.as_deref() {
+        work = match filtered_noise.as_deref().or(noise_clip) {
             Some(n) => denoise_with_profile(&work, n, d)?,
             None => denoise(&work, d)?,
         };
@@ -186,8 +196,7 @@ pub fn enhance_with_noise_profile(
     }
 
     let before_gain = integrated_lufs(&work, rate)?;
-    let (levelled, limiting) = reach_target(&work, rate, before_gain, &opts)?;
-    work = levelled;
+    let (work, limiting) = reach_target(work, rate, before_gain, &opts)?;
 
     let output_lufs = integrated_lufs(&work, rate)?;
     let applied_gain_db = if before_gain.is_finite() && output_lufs.is_finite() {
@@ -244,6 +253,12 @@ fn filter(coeffs: Coefficients<f64>, samples: &mut [f32]) {
     }
 }
 
+const IDLE_LIMITER_REPORT: LimiterReport = LimiterReport {
+    max_reduction_db: 0.0,
+    sustained_reduction_db: 0.0,
+    fraction_reduced: 0.0,
+};
+
 /// Gain to the loudness target, holding the ceiling with the limiter.
 ///
 /// Limiting lowers loudness, so one pass undershoots. Each further pass closes
@@ -252,27 +267,23 @@ fn filter(coeffs: Coefficients<f64>, samples: &mut [f32]) {
 ///
 /// Returns the samples and what the limiter did in total.
 fn reach_target(
-    samples: &[f32],
+    mut samples: Vec<f32>,
     rate: u32,
     current_lufs: f64,
     opts: &EnhanceOptions,
 ) -> Result<(Vec<f32>, LimiterReport)> {
-    let idle = LimiterReport {
-        max_reduction_db: 0.0,
-        sustained_reduction_db: 0.0,
-        fraction_reduced: 0.0,
-    };
     if !current_lufs.is_finite() {
         // Silence has no loudness to move. Applying a gain to it would only
         // raise whatever numerical dust is in the buffer.
-        return Ok((samples.to_vec(), idle));
+        return Ok((samples, IDLE_LIMITER_REPORT));
     }
 
     let Some(window_ms) = opts.limiter_window_ms else {
         // No limiter: the ceiling caps the gain, and the target is missed by
         // however far the peaks stick out.
-        let gain = gain_capped_by_peak(samples, opts.target_lufs - current_lufs, opts);
-        return Ok((apply_gain(samples, gain), idle));
+        let gain = gain_capped_by_peak(&samples, opts.target_lufs - current_lufs, opts);
+        apply_gain_in_place(&mut samples, gain);
+        return Ok((samples, IDLE_LIMITER_REPORT));
     };
 
     let lim = LimiterOptions {
@@ -280,21 +291,24 @@ fn reach_target(
         window_ms,
     };
 
-    let mut out = samples.to_vec();
-    let mut total = idle;
-    for _ in 0..6 {
-        let lufs = integrated_lufs(&out, rate)?;
+    let mut total = IDLE_LIMITER_REPORT;
+    for iter in 0..6 {
+        let lufs = if iter == 0 {
+            current_lufs
+        } else {
+            integrated_lufs(&samples, rate)?
+        };
         if !lufs.is_finite() || (lufs - opts.target_lufs).abs() < 0.1 {
             break;
         }
         let wanted_db = opts.target_lufs - lufs;
-        let (stepped, report) = largest_step_within_cap(&out, rate, wanted_db, lim, opts);
+        let (stepped, report) = largest_step_within_cap(&samples, rate, wanted_db, lim, opts);
         // A pass that moves nothing means the cap is already binding; another
         // would compute the same thing again.
-        if stepped == out {
+        if stepped == samples {
             break;
         }
-        out = stepped;
+        samples = stepped;
         total = LimiterReport {
             max_reduction_db: total.max_reduction_db.max(report.max_reduction_db),
             sustained_reduction_db: total
@@ -303,7 +317,7 @@ fn reach_target(
             fraction_reduced: total.fraction_reduced.max(report.fraction_reduced),
         };
     }
-    Ok((out, total))
+    Ok((samples, total))
 }
 
 /// Apply as much of `wanted_db` as the limiting cap allows.
@@ -321,7 +335,13 @@ fn largest_step_within_cap(
     lim: LimiterOptions,
     opts: &EnhanceOptions,
 ) -> (Vec<f32>, LimiterReport) {
-    let attempt = |db: f64| limit(&apply_gain(samples, 10f64.powf(db / 20.0)), rate, lim);
+    let mut scaled = Vec::with_capacity(samples.len());
+    let mut attempt = |db: f64| {
+        let gain = 10f64.powf(db / 20.0);
+        scaled.clear();
+        scaled.extend(samples.iter().map(|&s| (s as f64 * gain) as f32));
+        limit(&scaled, rate, lim)
+    };
 
     if wanted_db <= 0.0 {
         return attempt(wanted_db);
@@ -333,25 +353,21 @@ fn largest_step_within_cap(
     }
 
     let (mut lo, mut hi) = (0.0f64, wanted_db);
-    let mut best = (
-        samples.to_vec(),
-        LimiterReport {
-            max_reduction_db: 0.0,
-            sustained_reduction_db: 0.0,
-            fraction_reduced: 0.0,
-        },
-    );
+    let mut best = None;
     for _ in 0..10 {
         let mid = 0.5 * (lo + hi);
         let (out, r) = attempt(mid);
         if r.sustained_reduction_db <= opts.max_limiting_db {
-            best = (out, r);
+            best = Some((out, r));
             lo = mid;
         } else {
             hi = mid;
         }
     }
-    best
+    match best {
+        Some(pair) => pair,
+        None => (samples.to_vec(), IDLE_LIMITER_REPORT),
+    }
 }
 
 /// The requested gain, reduced so the sample peak stays under the ceiling.
@@ -367,8 +383,10 @@ fn gain_capped_by_peak(samples: &[f32], wanted_db: f64, opts: &EnhanceOptions) -
     gain
 }
 
-fn apply_gain(samples: &[f32], gain: f64) -> Vec<f32> {
-    samples.iter().map(|&s| (s as f64 * gain) as f32).collect()
+fn apply_gain_in_place(samples: &mut [f32], gain: f64) {
+    for s in samples.iter_mut() {
+        *s = (*s as f64 * gain) as f32;
+    }
 }
 
 #[cfg(test)]
@@ -393,7 +411,7 @@ mod tests {
 
     #[test]
     fn a_highpass_cuts_below_its_corner_and_passes_above() {
-        let hp = design(Type::HighPass, RATE, 80.0, "highpass_hz").unwrap();
+        let hp = crate::enhance::highpass::design_highpass(RATE as u32, 80.0).unwrap();
         // Butterworth is -3 dB at the corner: 10^(-3/20) = 0.708.
         let at_corner = magnitude_at(&hp, RATE, 80.0);
         assert!(
@@ -448,7 +466,7 @@ mod tests {
         // The response function and the actual filter must agree, or tests that
         // use `magnitude_at` prove nothing about what `filter` does.
         let freq = 1000.0;
-        let hp = design(Type::HighPass, RATE, 300.0, "highpass_hz").unwrap();
+        let hp = crate::enhance::highpass::design_highpass(RATE as u32, 300.0).unwrap();
         let n = 48_000;
         let mut buf: Vec<f32> = (0..n)
             .map(|i| (std::f64::consts::TAU * freq * i as f64 / RATE).sin() as f32)

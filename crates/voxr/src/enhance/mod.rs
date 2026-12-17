@@ -10,11 +10,13 @@
 //! so measuring loudness before them measures something that no longer exists.
 
 pub mod denoise;
+pub mod highpass;
 pub mod limiter;
 pub mod loudness;
 pub mod pipeline;
 
 pub use denoise::{DenoiseOptions, denoise, denoise_with_profile, noise_floor_dbfs};
+pub use highpass::{HighpassFilter, highpass};
 pub use limiter::{LimiterOptions, LimiterReport, limit};
 pub use loudness::{integrated_lufs, normalize_to_lufs, peak_dbfs};
 pub use pipeline::{EnhanceOptions, EnhanceReport, enhance, enhance_with_noise_profile};
