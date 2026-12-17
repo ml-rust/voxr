@@ -6,6 +6,23 @@ Each release must have a non-empty section here before it can be tagged — `.gi
 
 ## [Unreleased]
 
+## [0.11.0] - 2026-12-17
+
+### Breaking
+
+- `voxr` and `voxr-narrate` now require `boostr 0.13`; update your `boostr` dependency to match.
+- `WhisperBundle` transcription methods now use `WhisperClient<R>` (requiring `QuantMatmulOps`, `DequantOps`, `TypeConversionOps`, and `KvCacheOps`), and `from_dir_with_dtype` rejects dtypes that the runtime cannot compute, such as `DType::F16` on `WgpuRuntime`.
+
+### Added
+
+- `wgpu` feature exposes cross-platform GPU acceleration for Whisper on Metal, DX12, and Vulkan, with `WhisperBackend::try_wgpu` and `WhisperBackend::wgpu_or_cpu` for graceful fallback to CPU when no adapter is present.
+- `WhisperBundle::from_gguf` and `WhisperBundle::from_gguf_with_files` load quantized GGUF Whisper checkpoints across `Q4_0`, `Q5_0`, `Q8_0`, `Q4_K`, `Q5_K`, and `Q6_K`, and `from_dir` and `from_dir_with_dtype` auto-detect a single `.gguf` checkpoint when no SafeTensors weights are present.
+- `voxr::vad` now exposes `VadGate`, `VadStreamSegmenter`, `VadStreamGate`, `VadStreamOptions`, and `VadStreamEvent` for stateful per-chunk Silero VAD gating with hysteresis, onset debouncing, pre-roll buffering, and bounded utterance splitting at 8 kHz and 16 kHz, alongside re-exports of `SileroVad`, `VadConfig`, and `VadState`.
+
+### Changed
+
+- `WhisperBundle` caches a 16 kHz `MelFrontend` across transcriptions instead of rebuilding the Hann window and mel filterbank on each call.
+
 ## [0.10.0] - 2026-11-29
 
 ### Breaking
