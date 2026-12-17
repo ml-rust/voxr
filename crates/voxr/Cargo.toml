@@ -28,7 +28,7 @@ name = "voxr"
 bench = false
 
 [dependencies]
-boostr = { version = "0.12", default-features = false, features = ["cpu", "audio"] }
+boostr = { version = "0.13", default-features = false, features = ["cpu", "audio"] }
 # The denoiser runs its STFT through numr's CPU client.
 numr = "1.0"
 thiserror = "2"
