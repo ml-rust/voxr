@@ -149,6 +149,9 @@ vits = ["boostr/vits", "tts", "dep:uroman"]
 # Silero VAD segmentation: the network from boostr, the `get_speech_timestamps`
 # port here.
 vad = ["boostr/silero-vad"]
+# Smart Turn v3 end-of-turn classification: model and 8 s mel frontend from
+# boostr, bundle and resampling wrapper here.
+smart-turn = ["boostr/smart-turn"]
 # CLAP audio-text scoring (`laion/larger_clap_general`): the model and its
 # log-mel front end from boostr, the checkpoint loader, tokenizer and
 # scores here. The sound review's model ranking runs on it.
@@ -176,6 +179,7 @@ features = [
   "whisper",
   "vits",
   "vad",
+  "smart-turn",
   "clap",
   "neucodec",
   "corpus",

@@ -14,9 +14,9 @@
 //! compressed-audio [`decode`]rs, the [`clap`] audio-text scorer, the
 //! misaki G2P backend ([`g2p`]), the spaCy `en_core_web_sm` tokenizer and
 //! tagger, the [`tts`] surface, the [`kokoro`] and [`voxcpm`]
-//! engines, the [`whisper`] bundle, the [`vad`] segmenter, [`corpus`]
-//! preparation, and the pace, intelligibility and timbre legs of
-//! [`tts_eval`].
+//! engines, the [`whisper`] bundle, the [`vad`] segmenter, the [`turn`]
+//! end-of-turn classifier, [`corpus`] preparation, and the pace,
+//! intelligibility and timbre legs of [`tts_eval`].
 //!
 //! [`sound_review`] implements the sound review of the motion-video skill
 //! (<https://github.com/farhan-syah/motion-video-skill>). Docs here call it
@@ -48,6 +48,8 @@ pub mod decode;
 pub mod kokoro;
 #[cfg(feature = "tts")]
 pub mod tts;
+#[cfg(feature = "smart-turn")]
+pub mod turn;
 #[cfg(feature = "vad")]
 pub mod vad;
 #[cfg(feature = "voxcpm")]
@@ -98,6 +100,11 @@ pub use tts_eval::{
 };
 #[cfg(feature = "vad")]
 pub use tts_eval::{Pace, pace, pace_from_segments};
+#[cfg(feature = "smart-turn")]
+pub use turn::{
+    DEFAULT_TURN_THRESHOLD, SMART_TURN_SAMPLE_RATE, SMART_TURN_WINDOW_SAMPLES, SmartTurn,
+    SmartTurnBundle, SmartTurnConfig, TurnPrediction,
+};
 #[cfg(feature = "vad")]
 pub use vad::{
     SileroVad, SpeechSegment, VadConfig, VadGate, VadSegmentOptions, VadState, VadStreamEvent,
