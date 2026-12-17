@@ -99,7 +99,11 @@ pub use tts_eval::{
 #[cfg(feature = "vad")]
 pub use tts_eval::{Pace, pace, pace_from_segments};
 #[cfg(feature = "vad")]
-pub use vad::{SpeechSegment, VadSegmentOptions, segments_from_probabilities, speech_timestamps};
+pub use vad::{
+    SileroVad, SpeechSegment, VadConfig, VadGate, VadSegmentOptions, VadState, VadStreamEvent,
+    VadStreamGate, VadStreamOptions, VadStreamSegmenter, segments_from_probabilities,
+    speech_timestamps,
+};
 pub use wav::{
     WavData, WavF64, decode_wav, decode_wav_f64, encode_f32_raw, encode_pcm16_raw, encode_wav_f32,
     encode_wav_pcm16, encode_wav_pcm16_values, to_mono, wav_stream_header_f32,

@@ -10,8 +10,11 @@
 
 pub mod options;
 pub mod segment;
+pub mod stream;
 pub mod timestamps;
 
+pub use boostr::model::audio::vad::{SileroVad, VadConfig, VadState};
 pub use options::{SpeechSegment, VadSegmentOptions};
 pub use segment::segments_from_probabilities;
+pub use stream::{VadGate, VadStreamEvent, VadStreamGate, VadStreamOptions, VadStreamSegmenter};
 pub use timestamps::speech_timestamps;
