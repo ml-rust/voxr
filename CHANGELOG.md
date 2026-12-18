@@ -6,6 +6,23 @@ Each release must have a non-empty section here before it can be tagged — `.gi
 
 ## [Unreleased]
 
+## [0.12.0] - 2026-12-18
+
+### Breaking
+
+- Both crates now require boostr 0.14. Update your boostr dependency to match.
+
+### Added
+
+- Causal streaming denoising removes stationary background noise from live audio chunks in real time across common sample rates while preserving clean speech and trailing prosody.
+- A standalone Butterworth high-pass filter is now available for both whole clips and stateful chunk-by-chunk audio streams.
+- Opt-in Smart Turn v3 turn-completion scoring predicts whether a speaker has finished their turn from single clips, batched clips, or arbitrary sample rates with automatic resampling.
+- Streaming voice activity detection now exposes the currently buffered speech audio during an active utterance for speculative turn checks.
+
+### Fixed
+
+- The offline enhancement pipeline now rejects negative or non-finite high-pass corner frequencies instead of silently skipping the filter.
+
 ## [0.11.0] - 2026-12-17
 
 ### Breaking
