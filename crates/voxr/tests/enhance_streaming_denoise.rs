@@ -8,13 +8,17 @@ use common::hiss;
 
 const RATE: u32 = 16_000;
 
-fn voiced_16k(i: usize, amp: f32) -> f32 {
-    let t = (i as f64) / (RATE as f64);
+fn voiced_at_rate(i: usize, rate: u32, amp: f32) -> f32 {
+    let t = (i as f64) / (rate as f64);
     let mut v = 0.0;
     for h in 1..=5 {
         v += (1.0 / (h as f64)) * (TAU * 150.0 * (h as f64) * t).sin();
     }
     (v * (amp as f64) / 2.28) as f32
+}
+
+fn voiced_16k(i: usize, amp: f32) -> f32 {
+    voiced_at_rate(i, RATE, amp)
 }
 
 fn pink_noise(n: usize, target_rms: f64, seed: u64) -> Vec<f32> {
@@ -55,19 +59,19 @@ fn fan_noise(n: usize, seed: u64) -> Vec<f32> {
 }
 
 /// Speech active windows: 0.4s pause, 0.8s speech, repeated.
-fn is_speech_sample(i: usize) -> bool {
-    let pause = (RATE as usize) * 2 / 5; // 6400 samples = 0.4 s
-    let phrase = (RATE as usize) * 4 / 5; // 12800 samples = 0.8 s
+fn is_speech_at_rate(i: usize, rate: u32) -> bool {
+    let pause = (rate as usize) * 2 / 5;
+    let phrase = (rate as usize) * 4 / 5;
     let cycle = pause + phrase;
     (i % cycle) >= pause
 }
 
-fn build_take(n: usize, voice_amp: f32, noise: &[f32]) -> (Vec<f32>, Vec<f32>) {
+fn build_take_at_rate(n: usize, rate: u32, voice_amp: f32, noise: &[f32]) -> (Vec<f32>, Vec<f32>) {
     let mut clean = Vec::with_capacity(n);
     let mut noisy = Vec::with_capacity(n);
     for (i, &noise_sample) in noise.iter().enumerate().take(n) {
-        let v = if is_speech_sample(i) {
-            voiced_16k(i, voice_amp)
+        let v = if is_speech_at_rate(i, rate) {
+            voiced_at_rate(i, rate, voice_amp)
         } else {
             0.0
         };
@@ -75,6 +79,10 @@ fn build_take(n: usize, voice_amp: f32, noise: &[f32]) -> (Vec<f32>, Vec<f32>) {
         noisy.push(v + noise_sample);
     }
     (clean, noisy)
+}
+
+fn build_take(n: usize, voice_amp: f32, noise: &[f32]) -> (Vec<f32>, Vec<f32>) {
+    build_take_at_rate(n, RATE, voice_amp, noise)
 }
 
 fn run_chunked(denoiser: &mut StreamingDenoiser, input: &[f32], chunk_size: usize) -> Vec<f32> {
@@ -94,23 +102,42 @@ fn rms_db(s: &[f32]) -> f64 {
     }
 }
 
-fn rms_db_selected(s: &[f32], delay: usize, pad: usize, want_speech: bool) -> f64 {
+fn rms_db_selected_at_rate(
+    s: &[f32],
+    rate: u32,
+    delay: usize,
+    pad: usize,
+    want_speech: bool,
+) -> f64 {
     let sel: Vec<f32> = (pad..(s.len().saturating_sub(delay + pad)))
         .filter(|&i| {
-            is_speech_sample(i) == want_speech
-                && is_speech_sample(i - pad) == want_speech
-                && is_speech_sample(i + pad) == want_speech
+            is_speech_at_rate(i, rate) == want_speech
+                && is_speech_at_rate(i - pad, rate) == want_speech
+                && is_speech_at_rate(i + pad, rate) == want_speech
         })
         .map(|i| s[i + delay])
         .collect();
     rms_db(&sel)
 }
 
-fn tone_amplitude_selected(s: &[f32], delay: usize, pad: usize, freq_hz: f64) -> f64 {
+fn rms_db_selected(s: &[f32], delay: usize, pad: usize, want_speech: bool) -> f64 {
+    rms_db_selected_at_rate(s, RATE, delay, pad, want_speech)
+}
+
+fn tone_amplitude_selected_at_rate(
+    s: &[f32],
+    rate: u32,
+    delay: usize,
+    pad: usize,
+    freq_hz: f64,
+) -> f64 {
     let (mut re, mut im, mut count) = (0.0f64, 0.0f64, 0usize);
     for i in pad..(s.len().saturating_sub(delay + pad)) {
-        if is_speech_sample(i) && is_speech_sample(i - pad) && is_speech_sample(i + pad) {
-            let th = TAU * freq_hz * (i as f64) / (RATE as f64);
+        if is_speech_at_rate(i, rate)
+            && is_speech_at_rate(i - pad, rate)
+            && is_speech_at_rate(i + pad, rate)
+        {
+            let th = TAU * freq_hz * (i as f64) / (rate as f64);
             let x = s[i + delay] as f64;
             re += x * th.cos();
             im += x * th.sin();
@@ -122,6 +149,10 @@ fn tone_amplitude_selected(s: &[f32], delay: usize, pad: usize, freq_hz: f64) ->
     } else {
         (re * re + im * im).sqrt() / (count as f64)
     }
+}
+
+fn tone_amplitude_selected(s: &[f32], delay: usize, pad: usize, freq_hz: f64) -> f64 {
+    tone_amplitude_selected_at_rate(s, RATE, delay, pad, freq_hz)
 }
 
 fn pearson_corr(a: &[f32], b: &[f32]) -> f64 {
@@ -552,4 +583,179 @@ fn silero_vad_fewer_false_triggers_on_noise_without_missing_speech() {
         triggered,
         "denoised clean speech failed to trigger VAD SpeechStart"
     );
+}
+
+#[test]
+fn muted_start_recovers_and_attenuates_5db_pink_noise_pauses() {
+    let mute_len = RATE as usize; // 1.0 s of digital zeros
+    let take_len = (RATE as usize) * 4;
+    let speech_only: Vec<f32> = (0..take_len).map(|i| voiced_16k(i, 0.3)).collect();
+    let speech_rms = (speech_only
+        .iter()
+        .map(|&x| (x as f64) * (x as f64))
+        .sum::<f64>()
+        / (take_len as f64))
+        .sqrt();
+    let noise_rms = speech_rms / 10.0_f64.powf(5.0 / 20.0);
+    let noise = pink_noise(take_len, noise_rms, 501);
+    let (clean, noisy) = build_take(take_len, 0.3, &noise);
+
+    let mut full_input = vec![0.0f32; mute_len];
+    full_input.extend_from_slice(&noisy);
+
+    let mut denoiser = StreamingDenoiser::new_16k().expect("denoiser");
+    let out = run_chunked(&mut denoiser, &full_input, 512);
+    assert_eq!(out.len(), full_input.len());
+    assert!(
+        out[..mute_len].iter().all(|&x| x.is_finite() && x == 0.0),
+        "muted prefix must remain finite digital zeros"
+    );
+
+    let delay = denoiser.algorithmic_delay_samples();
+    let pad = 1024;
+    // Allow 1.5 s after mute ends so the 1.0 s digital-zero mute ages out of min_tracker.
+    let settle = (RATE as usize) * 3 / 2;
+    let pause_in: Vec<f32> = (settle..(take_len - delay - pad))
+        .filter(|&i| {
+            !is_speech_at_rate(i, RATE)
+                && !is_speech_at_rate(i - pad, RATE)
+                && !is_speech_at_rate(i + pad, RATE)
+        })
+        .map(|i| noisy[i])
+        .collect();
+    let pause_out: Vec<f32> = (settle..(take_len - delay - pad))
+        .filter(|&i| {
+            !is_speech_at_rate(i, RATE)
+                && !is_speech_at_rate(i - pad, RATE)
+                && !is_speech_at_rate(i + pad, RATE)
+        })
+        .map(|i| out[mute_len + i + delay])
+        .collect();
+    let quiet_in = rms_db(&pause_in);
+    let quiet_out = rms_db(&pause_out);
+    let pause_drop = quiet_in - quiet_out;
+    assert!(
+        pause_drop >= 10.0,
+        "post-mute 5 dB pink pause drop {pause_drop:.2} dB < 10 dB ({quiet_in:.1} -> {quiet_out:.1})"
+    );
+
+    let f0_in = tone_amplitude_selected(&clean, 0, pad, 150.0);
+    let f0_out = tone_amplitude_selected(&out[mute_len..], delay, pad, 150.0);
+    let f0_loss_db = 20.0 * (f0_in / f0_out).log10();
+    assert!(
+        f0_loss_db < 3.0,
+        "post-mute 150 Hz fundamental loss {f0_loss_db:.2} dB >= 3 dB"
+    );
+}
+
+#[test]
+fn sudden_plus_10db_noise_step_adapts_and_attenuates_new_floor() {
+    let r = RATE as usize;
+    let n = r * 5; // 5.0 s
+    let step_idx = r * 3 / 2; // 1.5 s: sudden +10 dB stationary pink noise step
+    let quiet_rms = 0.01;
+    let loud_rms = quiet_rms * 10.0_f64.sqrt(); // +10 dB power
+    let base_noise = pink_noise(n, 1.0, 709);
+
+    let mut noisy = vec![0.0f32; n];
+    for i in 0..n {
+        let scale = if i < step_idx { quiet_rms } else { loud_rms } as f32;
+        let in_speech = (i >= r * 4 / 10 && i < r * 12 / 10)
+            || (i >= r * 19 / 10 && i < r * 27 / 10)
+            || (i >= r * 31 / 10 && i < r * 39 / 10);
+        let v = if in_speech { voiced_16k(i, 0.3) } else { 0.0 };
+        noisy[i] = v + base_noise[i] * scale;
+    }
+
+    let mut denoiser = StreamingDenoiser::new_16k().expect("denoiser");
+    let out = run_chunked(&mut denoiser, &noisy, 512);
+    let delay = denoiser.algorithmic_delay_samples();
+
+    // Pause in [4.0 s .. 4.8 s] (2.5 s .. 3.3 s after the +10 dB step).
+    let pause_start = r * 4;
+    let pause_end = r * 48 / 10;
+    let in_pause = rms_db(&noisy[pause_start..pause_end]);
+    let out_pause = rms_db(&out[pause_start + delay..pause_end + delay]);
+    let pause_drop = in_pause - out_pause;
+    assert!(
+        pause_drop >= 10.0,
+        "post-step +10 dB pause drop {pause_drop:.2} dB < 10 dB ({in_pause:.1} -> {out_pause:.1})"
+    );
+}
+
+#[test]
+fn streaming_48khz_suppresses_pauses_and_preserves_speech() {
+    let rate = 48_000u32;
+    let n = (rate as usize) * 4;
+    let speech_only: Vec<f32> = (0..n).map(|i| voiced_at_rate(i, rate, 0.3)).collect();
+    let speech_rms = (speech_only
+        .iter()
+        .map(|&x| (x as f64) * (x as f64))
+        .sum::<f64>()
+        / (n as f64))
+        .sqrt();
+    let noise_rms = speech_rms / 10.0_f64.powf(5.0 / 20.0);
+    let noise = pink_noise(n, noise_rms, 4800);
+    let (clean, noisy) = build_take_at_rate(n, rate, 0.3, &noise);
+
+    let mut denoiser =
+        StreamingDenoiser::new(rate, StreamingDenoiserOptions::default()).expect("48k denoiser");
+    assert_eq!(denoiser.algorithmic_delay_samples(), 1024);
+    let out = run_chunked(&mut denoiser, &noisy, 1024);
+    assert_eq!(out.len(), noisy.len());
+
+    let delay = denoiser.algorithmic_delay_samples();
+    let pad = 3072;
+    let quiet_in = rms_db_selected_at_rate(&noisy, rate, 0, pad, false);
+    let quiet_out = rms_db_selected_at_rate(&out, rate, delay, pad, false);
+    let pause_drop = quiet_in - quiet_out;
+    assert!(
+        pause_drop >= 10.0,
+        "48 kHz pink 5 dB pause drop {pause_drop:.2} dB < 10 dB ({quiet_in:.1} -> {quiet_out:.1})"
+    );
+
+    let f0_in = tone_amplitude_selected_at_rate(&clean, rate, 0, pad, 150.0);
+    let f0_out = tone_amplitude_selected_at_rate(&out, rate, delay, pad, 150.0);
+    let f0_loss_db = 20.0 * (f0_in / f0_out).log10();
+    assert!(
+        f0_loss_db < 3.0,
+        "48 kHz 150 Hz fundamental loss {f0_loss_db:.2} dB >= 3 dB"
+    );
+}
+
+#[test]
+fn flush_drains_algorithmic_delay_and_resets_cleanly() {
+    let mut denoiser = StreamingDenoiser::new_16k().expect("denoiser");
+    let delay = denoiser.algorithmic_delay_samples();
+
+    // Non-hop-aligned take ending in active speech so tail carries energy.
+    let n = (RATE as usize) / 2 + 137;
+    let input: Vec<f32> = (0..n).map(|i| voiced_16k(i, 0.3)).collect();
+
+    let out1 = run_chunked(&mut denoiser, &input, 300);
+    assert_eq!(out1.len(), input.len());
+    let tail1 = denoiser.flush();
+    assert_eq!(tail1.len(), delay);
+    assert!(tail1.iter().all(|x| x.is_finite()));
+    let tail_peak = tail1.iter().fold(0.0f32, |m, &x| m.max(x.abs()));
+    assert!(
+        tail_peak > 0.05,
+        "flushed tail failed to carry trailing speech energy: peak={tail_peak}"
+    );
+
+    // flush() reset the denoiser cleanly, so a second identical run is bit-exact.
+    let out2 = run_chunked(&mut denoiser, &input, 300);
+    let tail2 = denoiser.flush();
+    for (i, (&a, &b)) in out1
+        .iter()
+        .chain(tail1.iter())
+        .zip(out2.iter().chain(tail2.iter()))
+        .enumerate()
+    {
+        assert_eq!(
+            a.to_bits(),
+            b.to_bits(),
+            "post-flush repeatability mismatch at sample {i}: {a} vs {b}"
+        );
+    }
 }

@@ -1,21 +1,15 @@
 //! Causal streaming speech denoiser using IMCRA noise tracking and OM-LSA gain.
 //!
-//! Uses a 512-sample STFT with 256-sample hop (50% overlap) and a
-//! Princen-Bradley square-root Hann window pair. Input and output FIFOs align
-//! arbitrary caller chunk sizes to the 256-sample hop with zero heap
-//! allocation in [`StreamingDenoiser::process_chunk_into`].
+//! Selects a power-of-2 STFT size (`256` at <=12 kHz, `512` at <=24 kHz, `1024`
+//! at <=48 kHz, `2048` above 48 kHz) with a 50% hop and a Princen-Bradley
+//! square-root Hann window pair. Input and output FIFOs align arbitrary caller
+//! chunk sizes to the hop with zero heap allocation in
+//! [`StreamingDenoiser::process_chunk_into`].
 
 use std::f64::consts::{EULER_GAMMA, TAU};
 
 use crate::enhance::highpass::HighpassFilter;
 use crate::error::{Error, Result};
-
-const FFT_SIZE: usize = 512;
-const FFT_LOG2: u32 = 9;
-const HOP_LENGTH: usize = 256;
-const NUM_BINS: usize = FFT_SIZE / 2 + 1;
-const OUT_RING_CAP: usize = FFT_SIZE;
-const OUT_RING_MASK: usize = OUT_RING_CAP - 1;
 
 const EPS: f64 = 1e-16;
 const GAMMA_MAX: f64 = 1e4;
@@ -27,6 +21,19 @@ const ALPHA_P: f64 = 0.20;
 const ALPHA_D: f64 = 0.85;
 const B_MIN: f64 = 1.6;
 const SUB_WINDOW_COUNT: usize = 8;
+
+fn stft_geometry(sample_rate: u32) -> (usize, usize) {
+    let fft_size = if sample_rate <= 12_000 {
+        256
+    } else if sample_rate <= 24_000 {
+        512
+    } else if sample_rate <= 48_000 {
+        1024
+    } else {
+        2048
+    };
+    (fft_size, fft_size / 2)
+}
 
 /// Config for [`StreamingDenoiser`].
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -42,9 +49,10 @@ pub struct StreamingDenoiserOptions {
     pub gain_floor_db: f32,
     /// Decision-directed a priori SNR smoothing factor in `(0.0, 1.0)`.
     pub alpha_dd: f32,
-    /// Sliding minimum-statistics window length in frames (`>= 4`).
+    /// Sliding minimum-statistics window length in 16 ms reference frames (`>= 4`).
     ///
-    /// Default `64` frames spans 1.024 s at 16 kHz with a 256-sample hop.
+    /// Default `64` spans 1.024 s at 16 kHz (256-sample hop) and is scaled
+    /// proportionally by hop duration at other sample rates.
     pub noise_window_frames: usize,
 }
 
@@ -100,8 +108,10 @@ fn validate_options(
     Ok(highpass)
 }
 
-/// Pre-allocated radix-2 Cooley-Tukey FFT for fixed 512-sample real frames.
-struct Fft512 {
+/// Pre-allocated radix-2 Cooley-Tukey FFT for power-of-2 real frames.
+struct Radix2Fft {
+    fft_size: usize,
+    num_bins: usize,
     bit_rev: Vec<usize>,
     twiddle_re: Vec<f64>,
     twiddle_im: Vec<f64>,
@@ -109,34 +119,39 @@ struct Fft512 {
     scratch_im: Vec<f64>,
 }
 
-impl Fft512 {
-    fn new() -> Self {
-        let shift = usize::BITS - FFT_LOG2;
-        let bit_rev = (0..FFT_SIZE).map(|i| i.reverse_bits() >> shift).collect();
-        let half = FFT_SIZE / 2;
+impl Radix2Fft {
+    fn new(fft_size: usize) -> Self {
+        debug_assert!(fft_size.is_power_of_two() && fft_size >= 4);
+        let log2 = fft_size.trailing_zeros();
+        let shift = usize::BITS - log2;
+        let bit_rev = (0..fft_size).map(|i| i.reverse_bits() >> shift).collect();
+        let half = fft_size / 2;
         let mut twiddle_re = Vec::with_capacity(half);
         let mut twiddle_im = Vec::with_capacity(half);
         for k in 0..half {
-            let angle = -TAU * (k as f64) / (FFT_SIZE as f64);
+            let angle = -TAU * (k as f64) / (fft_size as f64);
             twiddle_re.push(angle.cos());
             twiddle_im.push(angle.sin());
         }
         Self {
+            fft_size,
+            num_bins: half + 1,
             bit_rev,
             twiddle_re,
             twiddle_im,
-            scratch_re: vec![0.0; FFT_SIZE],
-            scratch_im: vec![0.0; FFT_SIZE],
+            scratch_re: vec![0.0; fft_size],
+            scratch_im: vec![0.0; fft_size],
         }
     }
 
     fn run_in_place(&mut self) {
+        let n = self.fft_size;
         let mut half = 1;
-        while half < FFT_SIZE {
+        while half < n {
             let len = half * 2;
-            let stride = FFT_SIZE / len;
+            let stride = n / len;
             let mut start = 0;
-            while start < FFT_SIZE {
+            while start < n {
                 for j in 0..half {
                     let tw_idx = j * stride;
                     let w_re = self.twiddle_re[tw_idx];
@@ -161,33 +176,34 @@ impl Fft512 {
     }
 
     fn rfft(&mut self, time_frame: &[f64], out_re: &mut [f64], out_im: &mut [f64]) {
-        for i in 0..FFT_SIZE {
+        for i in 0..self.fft_size {
             self.scratch_re[i] = time_frame[self.bit_rev[i]];
             self.scratch_im[i] = 0.0;
         }
         self.run_in_place();
-        out_re[..NUM_BINS].copy_from_slice(&self.scratch_re[..NUM_BINS]);
-        out_im[..NUM_BINS].copy_from_slice(&self.scratch_im[..NUM_BINS]);
+        out_re[..self.num_bins].copy_from_slice(&self.scratch_re[..self.num_bins]);
+        out_im[..self.num_bins].copy_from_slice(&self.scratch_im[..self.num_bins]);
     }
 
     fn irfft(&mut self, in_re: &[f64], in_im: &[f64], time_out: &mut [f64]) {
-        let nyquist = FFT_SIZE / 2;
-        for i in 0..FFT_SIZE {
+        let n = self.fft_size;
+        let nyquist = n / 2;
+        for i in 0..n {
             let k = self.bit_rev[i];
             let (re, im) = if k == 0 || k == nyquist {
                 (in_re[k], 0.0)
             } else if k < nyquist {
                 (in_re[k], -in_im[k])
             } else {
-                let m = FFT_SIZE - k;
+                let m = n - k;
                 (in_re[m], in_im[m])
             };
             self.scratch_re[i] = re;
             self.scratch_im[i] = im;
         }
         self.run_in_place();
-        let inv_n = 1.0 / (FFT_SIZE as f64);
-        for i in 0..FFT_SIZE {
+        let inv_n = 1.0 / (n as f64);
+        for i in 0..n {
             time_out[i] = self.scratch_re[i] * inv_n;
         }
     }
@@ -195,74 +211,91 @@ impl Fft512 {
 
 /// Causal sub-window sliding minimum tracker across frequency bins.
 struct SubWindowMinTracker {
+    num_bins: usize,
     sub_count_max: usize,
     sub_len: usize,
     sub_mins: Vec<f64>,
+    completed_min: Vec<f64>,
     cur_min: Vec<f64>,
     s_min: Vec<f64>,
     sub_idx: usize,
     sub_pos: usize,
     filled_subs: usize,
+    seeded: bool,
 }
 
 impl SubWindowMinTracker {
-    fn new(window_frames: usize) -> Self {
+    fn new(num_bins: usize, window_frames: usize) -> Self {
         let sub_count_max = window_frames.min(SUB_WINDOW_COUNT);
         let sub_len = window_frames.div_ceil(sub_count_max).max(1);
         Self {
+            num_bins,
             sub_count_max,
             sub_len,
-            sub_mins: vec![0.0; sub_count_max * NUM_BINS],
-            cur_min: vec![0.0; NUM_BINS],
-            s_min: vec![0.0; NUM_BINS],
+            sub_mins: vec![0.0; sub_count_max * num_bins],
+            completed_min: vec![f64::INFINITY; num_bins],
+            cur_min: vec![0.0; num_bins],
+            s_min: vec![0.0; num_bins],
             sub_idx: 0,
             sub_pos: 0,
             filled_subs: 0,
+            seeded: false,
         }
     }
 
     fn reset(&mut self) {
         self.sub_mins.fill(0.0);
+        self.completed_min.fill(f64::INFINITY);
         self.cur_min.fill(0.0);
         self.s_min.fill(0.0);
         self.sub_idx = 0;
         self.sub_pos = 0;
         self.filled_subs = 0;
+        self.seeded = false;
     }
 
-    fn update(&mut self, s: &[f64], frame_idx: u64) {
-        if frame_idx == 0 {
+    fn recompute_completed_min(&mut self) {
+        self.completed_min.fill(f64::INFINITY);
+        for m in 0..self.filled_subs {
+            if self.filled_subs == self.sub_count_max && m == self.sub_idx {
+                continue;
+            }
+            let row = &self.sub_mins[m * self.num_bins..(m + 1) * self.num_bins];
+            for k in 0..self.num_bins {
+                self.completed_min[k] = self.completed_min[k].min(row[k]);
+            }
+        }
+    }
+
+    fn update(&mut self, s: &[f64]) {
+        if !self.seeded {
             self.cur_min.copy_from_slice(s);
             self.s_min.copy_from_slice(s);
+            self.completed_min.fill(f64::INFINITY);
             self.sub_idx = 0;
             self.sub_pos = 1;
             self.filled_subs = 0;
+            self.seeded = true;
             return;
         }
 
         if self.sub_pos >= self.sub_len {
-            let offset = self.sub_idx * NUM_BINS;
-            self.sub_mins[offset..offset + NUM_BINS].copy_from_slice(&self.cur_min);
+            let offset = self.sub_idx * self.num_bins;
+            self.sub_mins[offset..offset + self.num_bins].copy_from_slice(&self.cur_min);
             self.sub_idx = (self.sub_idx + 1) % self.sub_count_max;
             self.filled_subs = (self.filled_subs + 1).min(self.sub_count_max);
             self.cur_min.copy_from_slice(s);
             self.sub_pos = 1;
+            self.recompute_completed_min();
         } else {
-            for k in 0..NUM_BINS {
+            for k in 0..self.num_bins {
                 self.cur_min[k] = self.cur_min[k].min(s[k]);
             }
             self.sub_pos += 1;
         }
 
-        self.s_min.copy_from_slice(&self.cur_min);
-        for m in 0..self.filled_subs {
-            if self.filled_subs == self.sub_count_max && m == self.sub_idx {
-                continue;
-            }
-            let row = &self.sub_mins[m * NUM_BINS..(m + 1) * NUM_BINS];
-            for k in 0..NUM_BINS {
-                self.s_min[k] = self.s_min[k].min(row[k]);
-            }
+        for k in 0..self.num_bins {
+            self.s_min[k] = self.completed_min[k].min(self.cur_min[k]);
         }
     }
 }
@@ -296,18 +329,23 @@ fn expint_e1(v: f64) -> f64 {
 ///
 /// Combines an optional 2nd-order Butterworth high-pass filter, IMCRA causal
 /// minimum-statistics noise PSD tracking, and Ephraim-Malah OM-LSA spectral
-/// gain estimation over 512-sample STFT frames with a 256-sample hop.
+/// gain estimation over sample-rate-scaled STFT frames with a 50% hop.
 ///
 /// Accepts arbitrary input chunk lengths (including empty and single-sample
 /// chunks) and emits the exact same sample count per call with zero heap
 /// allocation in [`StreamingDenoiser::process_chunk_into`].
 pub struct StreamingDenoiser {
     sample_rate: u32,
+    fft_size: usize,
+    hop_length: usize,
+    num_bins: usize,
+    out_ring_mask: usize,
     highpass: Option<HighpassFilter>,
     gain_floor: f64,
+    ln_gain_floor: f64,
     alpha_dd: f64,
 
-    fft: Fft512,
+    fft: Radix2Fft,
     window: Vec<f64>,
 
     input_fifo: Vec<f32>,
@@ -336,6 +374,19 @@ pub struct StreamingDenoiser {
     frame_count: u64,
 }
 
+impl std::fmt::Debug for StreamingDenoiser {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StreamingDenoiser")
+            .field("sample_rate", &self.sample_rate)
+            .field("fft_size", &self.fft_size)
+            .field("hop_length", &self.hop_length)
+            .field("gain_floor", &self.gain_floor)
+            .field("alpha_dd", &self.alpha_dd)
+            .field("frame_count", &self.frame_count)
+            .finish_non_exhaustive()
+    }
+}
+
 impl StreamingDenoiser {
     /// Create a streaming denoiser for `sample_rate` Hz audio with `opts`.
     ///
@@ -343,42 +394,56 @@ impl StreamingDenoiser {
     /// in `opts` fails validation.
     pub fn new(sample_rate: u32, opts: StreamingDenoiserOptions) -> Result<Self> {
         let highpass = validate_options(sample_rate, &opts)?;
+        let (fft_size, hop_length) = stft_geometry(sample_rate);
+        let num_bins = fft_size / 2 + 1;
+        let out_ring_mask = fft_size - 1;
         let gain_floor = 10.0_f64
             .powf((opts.gain_floor_db as f64) / 20.0)
             .clamp(1e-12, 1.0);
+        let ln_gain_floor = gain_floor.ln();
         let alpha_dd = opts.alpha_dd as f64;
+        let effective_window_frames = ((opts.noise_window_frames as f64)
+            * (sample_rate as f64 / hop_length as f64)
+            / (16_000.0 / 256.0))
+            .round()
+            .max(4.0) as usize;
 
-        let window: Vec<f64> = (0..FFT_SIZE)
-            .map(|n| (0.5 - 0.5 * (TAU * (n as f64) / (FFT_SIZE as f64)).cos()).sqrt())
+        let window: Vec<f64> = (0..fft_size)
+            .map(|n| (0.5 - 0.5 * (TAU * (n as f64) / (fft_size as f64)).cos()).sqrt())
             .collect();
 
         Ok(Self {
             sample_rate,
+            fft_size,
+            hop_length,
+            num_bins,
+            out_ring_mask,
             highpass,
             gain_floor,
+            ln_gain_floor,
             alpha_dd,
-            fft: Fft512::new(),
+            fft: Radix2Fft::new(fft_size),
             window,
-            input_fifo: vec![0.0; HOP_LENGTH],
+            input_fifo: vec![0.0; hop_length],
             input_len: 0,
-            input_prev: vec![0.0; HOP_LENGTH],
-            out_ring: vec![0.0; OUT_RING_CAP],
+            input_prev: vec![0.0; hop_length],
+            out_ring: vec![0.0; fft_size],
             out_head: 0,
-            out_len: HOP_LENGTH,
-            frame_buf: vec![0.0; FFT_SIZE],
-            spec_re: vec![0.0; NUM_BINS],
-            spec_im: vec![0.0; NUM_BINS],
-            power: vec![0.0; NUM_BINS],
-            sf: vec![0.0; NUM_BINS],
-            s: vec![0.0; NUM_BINS],
-            p_hat: vec![0.0; NUM_BINS],
-            lambda_d: vec![0.0; NUM_BINS],
-            xi: vec![0.0; NUM_BINS],
-            gamma_curr: vec![0.0; NUM_BINS],
-            gamma_prev: vec![0.0; NUM_BINS],
-            gain_prev: vec![0.0; NUM_BINS],
-            ola_tail: vec![0.0; HOP_LENGTH],
-            min_tracker: SubWindowMinTracker::new(opts.noise_window_frames),
+            out_len: hop_length,
+            frame_buf: vec![0.0; fft_size],
+            spec_re: vec![0.0; num_bins],
+            spec_im: vec![0.0; num_bins],
+            power: vec![0.0; num_bins],
+            sf: vec![0.0; num_bins],
+            s: vec![0.0; num_bins],
+            p_hat: vec![0.0; num_bins],
+            lambda_d: vec![0.0; num_bins],
+            xi: vec![0.0; num_bins],
+            gamma_curr: vec![0.0; num_bins],
+            gamma_prev: vec![0.0; num_bins],
+            gain_prev: vec![0.0; num_bins],
+            ola_tail: vec![0.0; hop_length],
+            min_tracker: SubWindowMinTracker::new(num_bins, effective_window_frames),
             frame_count: 0,
         })
     }
@@ -393,12 +458,12 @@ impl StreamingDenoiser {
         self.sample_rate
     }
 
-    /// End-to-end algorithmic delay in samples (`512`, 32 ms at 16 kHz).
+    /// End-to-end algorithmic delay in samples (`fft_size`, e.g. `512` at 16 kHz or `1024` at 48 kHz).
     ///
-    /// Sum of the 256-sample input FIFO hop latency and the 256-sample
+    /// Sum of the `hop_length` input FIFO latency and the `hop_length`
     /// 50%-overlap synthesis alignment.
     pub fn algorithmic_delay_samples(&self) -> usize {
-        FFT_SIZE
+        self.fft_size
     }
 
     /// Denoise `samples` and return a newly allocated output buffer of equal length.
@@ -426,6 +491,24 @@ impl StreamingDenoiser {
         Ok(())
     }
 
+    /// Drain the [`Self::algorithmic_delay_samples`] tail samples by feeding zeros
+    /// through the OLA synthesis path without updating `min_tracker` or
+    /// `lambda_d`, then [`Self::reset`] the denoiser for reuse.
+    pub fn flush(&mut self) -> Vec<f32> {
+        let delay = self.algorithmic_delay_samples();
+        let mut out = vec![0.0f32; delay];
+        for out_slot in &mut out {
+            self.input_fifo[self.input_len] = 0.0;
+            self.input_len += 1;
+            if self.input_len == self.hop_length {
+                self.process_hop_inner(false);
+            }
+            *out_slot = self.pop_output();
+        }
+        self.reset();
+        out
+    }
+
     /// Reset all filter, FIFO, OLA, and noise-estimator states without allocating.
     pub fn reset(&mut self) {
         if let Some(hp) = &mut self.highpass {
@@ -436,7 +519,7 @@ impl StreamingDenoiser {
         self.input_prev.fill(0.0);
         self.out_ring.fill(0.0);
         self.out_head = 0;
-        self.out_len = HOP_LENGTH;
+        self.out_len = self.hop_length;
         self.frame_buf.fill(0.0);
         self.spec_re.fill(0.0);
         self.spec_im.fill(0.0);
@@ -459,35 +542,36 @@ impl StreamingDenoiser {
             let finite_in = if sample.is_finite() { sample } else { 0.0 };
             self.input_fifo[self.input_len] = finite_in;
             self.input_len += 1;
-            if self.input_len == HOP_LENGTH {
-                self.process_hop();
+            if self.input_len == self.hop_length {
+                self.process_hop_inner(true);
             }
             *out_slot = self.pop_output();
         }
     }
 
     fn push_output(&mut self, value: f32) {
-        let idx = (self.out_head + self.out_len) & OUT_RING_MASK;
+        let idx = (self.out_head + self.out_len) & self.out_ring_mask;
         self.out_ring[idx] = value;
         self.out_len += 1;
     }
 
     fn pop_output(&mut self) -> f32 {
         let value = self.out_ring[self.out_head];
-        self.out_head = (self.out_head + 1) & OUT_RING_MASK;
+        self.out_head = (self.out_head + 1) & self.out_ring_mask;
         self.out_len -= 1;
         value
     }
 
-    fn process_hop(&mut self) {
+    fn process_hop_inner(&mut self, update_noise: bool) {
+        let hop = self.hop_length;
+        let num_bins = self.num_bins;
         if let Some(hp) = &mut self.highpass {
-            hp.process_in_place(&mut self.input_fifo[..HOP_LENGTH]);
+            hp.process_in_place(&mut self.input_fifo[..hop]);
         }
 
-        for i in 0..HOP_LENGTH {
+        for i in 0..hop {
             self.frame_buf[i] = (self.input_prev[i] as f64) * self.window[i];
-            self.frame_buf[HOP_LENGTH + i] =
-                (self.input_fifo[i] as f64) * self.window[HOP_LENGTH + i];
+            self.frame_buf[hop + i] = (self.input_fifo[i] as f64) * self.window[hop + i];
         }
         self.input_prev.copy_from_slice(&self.input_fifo);
         self.input_len = 0;
@@ -495,45 +579,48 @@ impl StreamingDenoiser {
         self.fft
             .rfft(&self.frame_buf, &mut self.spec_re, &mut self.spec_im);
 
-        for k in 0..NUM_BINS {
+        for k in 0..num_bins {
             let re = self.spec_re[k];
             let im = self.spec_im[k];
             self.power[k] = re * re + im * im;
         }
 
-        self.sf[0] = 0.5 * self.power[0] + 0.5 * self.power[1];
-        for k in 1..(NUM_BINS - 1) {
-            self.sf[k] = 0.25 * self.power[k - 1] + 0.5 * self.power[k] + 0.25 * self.power[k + 1];
-        }
-        self.sf[NUM_BINS - 1] = 0.5 * self.power[NUM_BINS - 2] + 0.5 * self.power[NUM_BINS - 1];
+        if update_noise {
+            self.sf[0] = 0.5 * self.power[0] + 0.5 * self.power[1];
+            for k in 1..(num_bins - 1) {
+                self.sf[k] =
+                    0.25 * self.power[k - 1] + 0.5 * self.power[k] + 0.25 * self.power[k + 1];
+            }
+            self.sf[num_bins - 1] = 0.5 * self.power[num_bins - 2] + 0.5 * self.power[num_bins - 1];
 
-        if self.frame_count == 0 {
-            self.s.copy_from_slice(&self.sf);
-        } else {
-            for k in 0..NUM_BINS {
-                self.s[k] = ALPHA_S * self.s[k] + (1.0 - ALPHA_S) * self.sf[k];
+            if self.frame_count == 0 {
+                self.s.copy_from_slice(&self.sf);
+            } else {
+                for k in 0..num_bins {
+                    self.s[k] = ALPHA_S * self.s[k] + (1.0 - ALPHA_S) * self.sf[k];
+                }
+            }
+
+            self.min_tracker.update(&self.s);
+
+            if self.frame_count == 0 {
+                self.lambda_d.copy_from_slice(&self.power);
+                self.p_hat.fill(0.0);
+            } else {
+                for k in 0..num_bins {
+                    let s_r = self.s[k] / (self.min_tracker.s_min[k] * B_MIN + EPS);
+                    let t = ((s_r - 1.5) / 2.5).clamp(0.0, 1.0);
+                    let p_inst = t * t * (3.0 - 2.0 * t);
+                    self.p_hat[k] = ALPHA_P * self.p_hat[k] + (1.0 - ALPHA_P) * p_inst;
+                    let p_eff = if s_r >= 4.0 { 1.0 } else { self.p_hat[k] };
+                    let alpha_tilde = ALPHA_D + (1.0 - ALPHA_D) * p_eff;
+                    self.lambda_d[k] =
+                        alpha_tilde * self.lambda_d[k] + (1.0 - alpha_tilde) * self.power[k];
+                }
             }
         }
 
-        self.min_tracker.update(&self.s, self.frame_count);
-
-        if self.frame_count == 0 {
-            self.lambda_d.copy_from_slice(&self.power);
-            self.p_hat.fill(0.0);
-        } else {
-            for k in 0..NUM_BINS {
-                let s_r = self.s[k] / (self.min_tracker.s_min[k] * B_MIN + EPS);
-                let t = ((s_r - 1.5) / 2.5).clamp(0.0, 1.0);
-                let p_inst = t * t * (3.0 - 2.0 * t);
-                self.p_hat[k] = ALPHA_P * self.p_hat[k] + (1.0 - ALPHA_P) * p_inst;
-                let p_eff = if s_r >= 4.0 { 1.0 } else { self.p_hat[k] };
-                let alpha_tilde = ALPHA_D + (1.0 - ALPHA_D) * p_eff;
-                self.lambda_d[k] =
-                    alpha_tilde * self.lambda_d[k] + (1.0 - alpha_tilde) * self.power[k];
-            }
-        }
-
-        for k in 0..NUM_BINS {
+        for k in 0..num_bins {
             let gamma_k = (self.power[k] / (self.lambda_d[k] + EPS)).clamp(0.0, GAMMA_MAX);
             let dd_term = if self.frame_count == 0 {
                 0.0
@@ -545,12 +632,12 @@ impl StreamingDenoiser {
             self.gamma_curr[k] = gamma_k;
         }
 
-        for k in 0..NUM_BINS {
+        for k in 0..num_bins {
             let xi_k = self.xi[k];
             let gamma_k = self.gamma_curr[k];
             let xi_local = if k == 0 {
                 0.5 * xi_k + 0.5 * self.xi[1]
-            } else if k == NUM_BINS - 1 {
+            } else if k == num_bins - 1 {
                 0.5 * self.xi[k - 1] + 0.5 * xi_k
             } else {
                 0.25 * self.xi[k - 1] + 0.5 * xi_k + 0.25 * self.xi[k + 1]
@@ -565,7 +652,8 @@ impl StreamingDenoiser {
 
             let denom = 1.0 + (q / (1.0 - q)) * (1.0 + xi_k) * (-v).exp();
             let p_speech = (1.0 / denom).clamp(0.0, 1.0);
-            let g = (g_lsa.powf(p_speech) * self.gain_floor.powf(1.0 - p_speech))
+            let g = (p_speech * g_lsa.max(1e-12).ln() + (1.0 - p_speech) * self.ln_gain_floor)
+                .exp()
                 .clamp(self.gain_floor, 1.0);
 
             self.spec_re[k] *= g;
@@ -577,12 +665,12 @@ impl StreamingDenoiser {
         self.fft
             .irfft(&self.spec_re, &self.spec_im, &mut self.frame_buf);
 
-        for i in 0..HOP_LENGTH {
+        for i in 0..hop {
             let synth_first = self.frame_buf[i] * self.window[i];
             let ready = (self.ola_tail[i] + synth_first) as f32;
             let ready = if ready.is_finite() { ready } else { 0.0 };
             self.push_output(ready);
-            self.ola_tail[i] = self.frame_buf[HOP_LENGTH + i] * self.window[HOP_LENGTH + i];
+            self.ola_tail[i] = self.frame_buf[hop + i] * self.window[hop + i];
         }
 
         self.frame_count += 1;
@@ -594,53 +682,83 @@ mod tests {
     use super::*;
 
     #[test]
-    fn fft512_round_trip_and_parseval() {
-        let mut fft = Fft512::new();
-        let mut time_in = vec![0.0f64; FFT_SIZE];
-        for (i, slot) in time_in.iter_mut().enumerate() {
-            let t = (i as f64) / 16_000.0;
-            *slot = 0.6 * (TAU * 150.0 * t).sin()
-                + 0.3 * (TAU * 1100.0 * t).cos()
-                + if i == 37 { 0.5 } else { 0.0 };
+    fn radix2_fft_round_trip_and_parseval_across_sizes() {
+        for fft_size in [256usize, 512, 1024, 2048] {
+            let num_bins = fft_size / 2 + 1;
+            let mut fft = Radix2Fft::new(fft_size);
+            let mut time_in = vec![0.0f64; fft_size];
+            for (i, slot) in time_in.iter_mut().enumerate() {
+                let t = (i as f64) / 16_000.0;
+                *slot = 0.6 * (TAU * 150.0 * t).sin()
+                    + 0.3 * (TAU * 1100.0 * t).cos()
+                    + if i == 37 { 0.5 } else { 0.0 };
+            }
+
+            let mut re = vec![0.0f64; num_bins];
+            let mut im = vec![0.0f64; num_bins];
+            fft.rfft(&time_in, &mut re, &mut im);
+
+            let time_energy: f64 = time_in.iter().map(|&x| x * x).sum();
+            let mut spec_energy = re[0] * re[0] + im[0] * im[0];
+            for k in 1..(num_bins - 1) {
+                spec_energy += 2.0 * (re[k] * re[k] + im[k] * im[k]);
+            }
+            spec_energy +=
+                re[num_bins - 1] * re[num_bins - 1] + im[num_bins - 1] * im[num_bins - 1];
+            spec_energy /= fft_size as f64;
+            assert!(
+                (time_energy - spec_energy).abs() < 1e-10,
+                "size {fft_size} Parseval mismatch: time={time_energy}, spec={spec_energy}"
+            );
+
+            let mut time_out = vec![0.0f64; fft_size];
+            fft.irfft(&re, &im, &mut time_out);
+            let max_err = time_in
+                .iter()
+                .zip(time_out.iter())
+                .fold(0.0f64, |m, (&a, &b)| m.max((a - b).abs()));
+            assert!(
+                max_err < 1e-12,
+                "size {fft_size} IFFT round-trip max_err={max_err}"
+            );
         }
-
-        let mut re = vec![0.0f64; NUM_BINS];
-        let mut im = vec![0.0f64; NUM_BINS];
-        fft.rfft(&time_in, &mut re, &mut im);
-
-        let time_energy: f64 = time_in.iter().map(|&x| x * x).sum();
-        let mut spec_energy = re[0] * re[0] + im[0] * im[0];
-        for k in 1..(NUM_BINS - 1) {
-            spec_energy += 2.0 * (re[k] * re[k] + im[k] * im[k]);
-        }
-        spec_energy += re[NUM_BINS - 1] * re[NUM_BINS - 1] + im[NUM_BINS - 1] * im[NUM_BINS - 1];
-        spec_energy /= FFT_SIZE as f64;
-        assert!(
-            (time_energy - spec_energy).abs() < 1e-10,
-            "Parseval mismatch: time={time_energy}, spec={spec_energy}"
-        );
-
-        let mut time_out = vec![0.0f64; FFT_SIZE];
-        fft.irfft(&re, &im, &mut time_out);
-        let max_err = time_in
-            .iter()
-            .zip(time_out.iter())
-            .fold(0.0f64, |m, (&a, &b)| m.max((a - b).abs()));
-        assert!(max_err < 1e-12, "IFFT round-trip max_err={max_err}");
     }
 
     #[test]
-    fn sqrt_hann_satisfies_princen_bradley() {
-        let denoiser = StreamingDenoiser::new_16k().expect("default 16k denoiser");
-        for i in 0..HOP_LENGTH {
-            let a = denoiser.window[i];
-            let b = denoiser.window[i + HOP_LENGTH];
-            let sum = a * a + b * b;
-            assert!(
-                (sum - 1.0).abs() < 1e-14,
-                "Princen-Bradley sum at {i}: {sum}"
-            );
+    fn sqrt_hann_satisfies_princen_bradley_and_sample_rate_scaling() {
+        for (rate, expected_fft) in [
+            (8_000u32, 256usize),
+            (16_000, 512),
+            (24_000, 512),
+            (48_000, 1024),
+            (96_000, 2048),
+        ] {
+            let denoiser = StreamingDenoiser::new(rate, StreamingDenoiserOptions::default())
+                .expect("denoiser");
+            assert_eq!(denoiser.algorithmic_delay_samples(), expected_fft);
+            let hop = denoiser.hop_length;
+            assert_eq!(hop, expected_fft / 2);
+            for i in 0..hop {
+                let a = denoiser.window[i];
+                let b = denoiser.window[i + hop];
+                let sum = a * a + b * b;
+                assert!(
+                    (sum - 1.0).abs() < 1e-14,
+                    "rate {rate} Princen-Bradley sum at {i}: {sum}"
+                );
+            }
         }
+    }
+
+    #[test]
+    fn streaming_denoiser_is_send_and_sync_and_debug() {
+        fn assert_send_sync<T: Send + Sync>() {}
+        assert_send_sync::<StreamingDenoiser>();
+
+        let denoiser = StreamingDenoiser::new_16k().expect("denoiser");
+        let dbg = format!("{denoiser:?}");
+        assert!(dbg.contains("StreamingDenoiser"), "{dbg}");
+        assert!(dbg.contains("sample_rate: 16000"), "{dbg}");
     }
 
     #[test]
