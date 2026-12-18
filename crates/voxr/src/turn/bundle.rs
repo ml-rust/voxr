@@ -18,9 +18,10 @@ use crate::error::{Error, Result};
 /// Default probability threshold for classifying a turn as complete.
 pub const DEFAULT_TURN_THRESHOLD: f32 = 0.5;
 
-const CANDIDATE_FILENAMES: [&str; 4] = [
+const CANDIDATE_FILENAMES: [&str; 5] = [
     "model.safetensors",
     "smart-turn-v3.2.safetensors",
+    "smart-turn-v3.1.safetensors",
     "smart-turn-v3.0.safetensors",
     "smart-turn-v3.safetensors",
 ];
@@ -45,11 +46,22 @@ pub struct SmartTurnBundle<R: Runtime> {
     mel_dtype: DType,
 }
 
+impl<R: Runtime<DType = DType>> std::fmt::Debug for SmartTurnBundle<R> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SmartTurnBundle")
+            .field("config", self.model.config())
+            .field("threshold", &self.threshold)
+            .field("mel_dtype", &self.mel_dtype)
+            .finish_non_exhaustive()
+    }
+}
+
 impl<R: Runtime<DType = DType>> SmartTurnBundle<R> {
     /// Wrap an already-loaded [`SmartTurn`] model with default threshold (`0.5`)
-    /// and `F32` mel input dtype.
+    /// and mel input dtype matching `model.dtype()`.
     pub fn new(model: SmartTurn<R>) -> Result<Self> {
-        Self::with_mel_dtype(model, DType::F32)
+        let mel_dtype = model.dtype();
+        Self::with_mel_dtype(model, mel_dtype)
     }
 
     fn with_mel_dtype(model: SmartTurn<R>, mel_dtype: DType) -> Result<Self> {
@@ -92,8 +104,9 @@ impl<R: Runtime<DType = DType>> SmartTurnBundle<R> {
     /// Load a Smart Turn v3 checkpoint from a `.safetensors` file or directory.
     ///
     /// Probes `model.safetensors`, `smart-turn-v3.2.safetensors`,
-    /// `smart-turn-v3.0.safetensors`, `smart-turn-v3.safetensors`, and then a
-    /// unique `*.safetensors` file in that order.
+    /// `smart-turn-v3.1.safetensors`, `smart-turn-v3.0.safetensors`,
+    /// `smart-turn-v3.safetensors`, and then a unique `*.safetensors` file in
+    /// that order.
     pub fn from_dir<P: AsRef<Path>>(dir: P, device: &R::Device) -> Result<Self>
     where
         R::Client: DequantOps<R>,
@@ -195,6 +208,90 @@ impl<R: Runtime<DType = DType>> SmartTurnBundle<R> {
         Ok(self.model.predict_probability(client, &mel)?)
     }
 
+    /// Predict turn-completion probabilities for a batch of mono 16 kHz clips.
+    ///
+    /// Extracts `[80, 800]` log-mel features for every clip and runs a single
+    /// batched [`SmartTurn::forward_mel`] pass. Returns an empty `Vec` when
+    /// `clips_16k` is empty.
+    pub fn predict_probabilities<C>(&self, client: &C, clips_16k: &[&[f32]]) -> Result<Vec<f32>>
+    where
+        C: RuntimeClient<R>
+            + TensorOps<R>
+            + ScalarOps<R>
+            + MatmulOps<R>
+            + BinaryOps<R>
+            + ActivationOps<R>
+            + NormalizationOps<R>
+            + ConvOps<R>
+            + ReduceOps<R>
+            + ShapeOps<R>
+            + TypeConversionOps<R>
+            + QuantMatmulOps<R>
+            + UnaryOps<R>,
+        R::Client: TensorOps<R>
+            + ScalarOps<R>
+            + ConvOps<R>
+            + ReduceOps<R>
+            + BinaryOps<R>
+            + DequantOps<R>
+            + MatmulOps<R>,
+    {
+        if clips_16k.is_empty() {
+            return Ok(Vec::new());
+        }
+        let bins = self.model.config().num_mel_bins;
+        let mut flat = Vec::new();
+        let mut frames: Option<usize> = None;
+        for clip in clips_16k {
+            let mel = self.extractor.extract(clip)?;
+            if bins == 0 || !mel.len().is_multiple_of(bins) {
+                return Err(Error::ModelError {
+                    reason: format!(
+                        "unexpected mel feature count {} for {} bins",
+                        mel.len(),
+                        bins
+                    ),
+                });
+            }
+            let clip_frames = mel.len() / bins;
+            match frames {
+                None => {
+                    frames = Some(clip_frames);
+                    flat.reserve(clips_16k.len() * mel.len());
+                }
+                Some(expected) if clip_frames != expected => {
+                    return Err(Error::ModelError {
+                        reason: format!(
+                            "inconsistent mel frame count {clip_frames}, expected {expected}"
+                        ),
+                    });
+                }
+                Some(_) => {}
+            }
+            flat.extend_from_slice(&mel);
+        }
+        let Some(frames) = frames else {
+            return Ok(Vec::new());
+        };
+        let mel = numr::tensor::Tensor::<R>::from_slice(
+            &flat,
+            &[clips_16k.len(), bins, frames],
+            client.device(),
+        )?;
+        let mel = if self.mel_dtype == DType::F32 {
+            mel
+        } else {
+            client.cast(&mel, self.mel_dtype)?
+        };
+        let probs = self.model.forward_mel(client, &mel)?;
+        let probs_f32 = if probs.dtype() == DType::F32 {
+            probs
+        } else {
+            client.cast(&probs, DType::F32)?
+        };
+        Ok(probs_f32.contiguous()?.try_to_vec::<f32>()?)
+    }
+
     /// Predict turn completion and probability for mono 16 kHz audio.
     pub fn predict<C>(&self, client: &C, samples_16k: &[f32]) -> Result<TurnPrediction>
     where
@@ -266,7 +363,13 @@ impl<R: Runtime<DType = DType>> SmartTurnBundle<R> {
         if sample_rate == SMART_TURN_SAMPLE_RATE {
             return self.predict_probability(client, samples);
         }
-        let resampled = crate::resample::resample(samples, sample_rate, SMART_TURN_SAMPLE_RATE)?;
+        let max_in_samples = ((8.0 * sample_rate as f64).ceil() as usize).saturating_add(2048);
+        let tail = if samples.len() > max_in_samples {
+            &samples[samples.len() - max_in_samples..]
+        } else {
+            samples
+        };
+        let resampled = crate::resample::resample(tail, sample_rate, SMART_TURN_SAMPLE_RATE)?;
         self.predict_probability(client, &resampled)
     }
 
@@ -643,15 +746,13 @@ mod tests {
         // Missing path -> ModelError.
         let missing = dir.path().join("does-not-exist");
         let err = SmartTurnBundle::<CpuRuntime>::from_dir(&missing, &device)
-            .err()
-            .expect("missing path must fail");
+            .expect_err("missing path must fail");
         assert!(matches!(err, Error::ModelError { .. }), "{err}");
 
         // Empty directory -> ModelError.
         let empty = tempfile::tempdir().expect("empty tempdir");
         let err = SmartTurnBundle::<CpuRuntime>::from_dir(empty.path(), &device)
-            .err()
-            .expect("empty dir must fail");
+            .expect_err("empty dir must fail");
         assert!(matches!(err, Error::ModelError { .. }), "{err}");
 
         // Single custom *.safetensors fallback + direct file path.
@@ -672,8 +773,7 @@ mod tests {
         let other_path = dir.path().join("extra.safetensors");
         std::fs::copy(&custom_path, &other_path).expect("copy safetensors");
         let err = SmartTurnBundle::<CpuRuntime>::from_dir(dir.path(), &device)
-            .err()
-            .expect("ambiguous safetensors dir must fail");
+            .expect_err("ambiguous safetensors dir must fail");
         assert!(matches!(err, Error::ModelError { .. }), "{err}");
         let msg = err.to_string();
         assert!(msg.contains("custom-turn.safetensors"), "{msg}");
@@ -699,8 +799,7 @@ mod tests {
             &client,
             DType::I32,
         )
-        .err()
-        .expect("I32 must be rejected");
+        .expect_err("I32 must be rejected");
         assert!(
             matches!(err, Error::InvalidArgument { arg: "dtype", .. }),
             "{err}"
@@ -782,8 +881,7 @@ mod tests {
             let b = SmartTurnBundle::<CpuRuntime>::from_safetensors(&ckpt, &device).expect("load");
             let err = b
                 .with_threshold(bad)
-                .err()
-                .expect("invalid threshold must fail");
+                .expect_err("invalid threshold must fail");
             assert!(
                 matches!(
                     err,
@@ -859,5 +957,102 @@ mod tests {
             at_48k.probability
         );
         assert_eq!(at_48k.complete, at_48k.probability >= bundle.threshold());
+    }
+
+    #[test]
+    fn smart_turn_bundle_is_send_and_sync_and_debug() {
+        fn assert_send_sync<T: Send + Sync>() {}
+        assert_send_sync::<SmartTurnBundle<CpuRuntime>>();
+
+        let device = CpuDevice::new();
+        let dir = tempfile::tempdir().expect("tempdir");
+        let ckpt = dir.path().join("smart-turn-v3.1.safetensors");
+        write_synthetic_smart_turn_safetensors(&ckpt, SaveDtype::F32);
+        let bundle = SmartTurnBundle::<CpuRuntime>::from_dir(dir.path(), &device)
+            .expect("load smart-turn-v3.1 candidate");
+        let dbg = format!("{bundle:?}");
+        assert!(dbg.contains("SmartTurnBundle"), "{dbg}");
+    }
+
+    #[test]
+    fn predict_probabilities_batches_and_handles_empty() {
+        let device = CpuDevice::new();
+        let client = CpuRuntime::default_client(&device);
+        let dir = tempfile::tempdir().expect("tempdir");
+        let ckpt = dir.path().join("model.safetensors");
+        write_synthetic_smart_turn_safetensors(&ckpt, SaveDtype::F32);
+
+        let bundle = SmartTurnBundle::<CpuRuntime>::from_safetensors(&ckpt, &device).expect("load");
+        assert!(
+            bundle
+                .predict_probabilities(&client, &[])
+                .expect("empty batch")
+                .is_empty()
+        );
+
+        let silence = vec![0.0f32; 16_000];
+        let short: Vec<f32> = (0..16_000)
+            .map(|i| (i as f32 * 440.0 * 2.0 * std::f32::consts::PI / 16_000.0).sin() * 0.25)
+            .collect();
+        let long: Vec<f32> = (0..SMART_TURN_WINDOW_SAMPLES + 16_000)
+            .map(|i| (i as f32 * 220.0 * 2.0 * std::f32::consts::PI / 16_000.0).sin() * 0.4)
+            .collect();
+
+        let clips = [&silence[..], &short[..], &long[..]];
+        let batch_probs = bundle
+            .predict_probabilities(&client, &clips)
+            .expect("batched predict");
+        assert_eq!(batch_probs.len(), clips.len());
+        for (&clip, &p_batch) in clips.iter().zip(batch_probs.iter()) {
+            assert!(
+                p_batch.is_finite() && (0.0..=1.0).contains(&p_batch),
+                "batch prob out of range: {p_batch}"
+            );
+            let p_single = bundle
+                .predict_probability(&client, clip)
+                .expect("single predict");
+            assert!(
+                (p_batch - p_single).abs() < 1e-4,
+                "batch {p_batch} drifted from single {p_single}"
+            );
+        }
+    }
+
+    #[test]
+    fn predict_probability_with_rate_slices_long_buffers_to_trailing_window() {
+        let device = CpuDevice::new();
+        let client = CpuRuntime::default_client(&device);
+        let dir = tempfile::tempdir().expect("tempdir");
+        let ckpt = dir.path().join("model.safetensors");
+        write_synthetic_smart_turn_safetensors(&ckpt, SaveDtype::F32);
+
+        let bundle = SmartTurnBundle::<CpuRuntime>::from_safetensors(&ckpt, &device).expect("load");
+        let rate = 48_000u32;
+        // 18 seconds at 48 kHz (> 16 s): distinct prefix followed by trailing 10 s tone.
+        let total = (rate as usize) * 18;
+        let prefix = (rate as usize) * 8;
+        let mut long_48k = Vec::with_capacity(total);
+        for i in 0..prefix {
+            long_48k
+                .push((i as f32 * 110.0 * 2.0 * std::f32::consts::PI / rate as f32).sin() * 0.4);
+        }
+        for i in prefix..total {
+            long_48k
+                .push((i as f32 * 440.0 * 2.0 * std::f32::consts::PI / rate as f32).sin() * 0.25);
+        }
+
+        let p_full = bundle
+            .predict_probability_with_rate(&client, &long_48k, rate)
+            .expect("long 48k predict");
+        assert!(
+            p_full.is_finite() && (0.0..=1.0).contains(&p_full),
+            "{p_full}"
+        );
+
+        let max_in = ((8.0 * rate as f64).ceil() as usize).saturating_add(2048);
+        let p_tail = bundle
+            .predict_probability_with_rate(&client, &long_48k[total - max_in..], rate)
+            .expect("tail 48k predict");
+        assert_eq!(p_full, p_tail);
     }
 }
