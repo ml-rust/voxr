@@ -8,16 +8,16 @@ Each release must have a non-empty section here before it can be tagged — `.gi
 
 ## [0.12.0] - 2026-12-18
 
-### Breaking
-
-- Both crates now require boostr 0.14. Update your boostr dependency to match.
-
 ### Added
 
 - Causal streaming denoising removes stationary background noise from live audio chunks in real time across common sample rates while preserving clean speech and trailing prosody.
 - A standalone Butterworth high-pass filter is now available for both whole clips and stateful chunk-by-chunk audio streams.
 - Opt-in Smart Turn v3 turn-completion scoring predicts whether a speaker has finished their turn from single clips, batched clips, or arbitrary sample rates with automatic resampling.
 - Streaming voice activity detection now exposes the currently buffered speech audio during an active utterance for speculative turn checks.
+
+### Changed
+
+- Both crates now require boostr 0.14. Update your boostr dependency to match.
 
 ### Fixed
 
@@ -27,7 +27,6 @@ Each release must have a non-empty section here before it can be tagged — `.gi
 
 ### Breaking
 
-- `voxr` and `voxr-narrate` now require `boostr 0.13`; update your `boostr` dependency to match.
 - `WhisperBundle` transcription methods now use `WhisperClient<R>` (requiring `QuantMatmulOps`, `DequantOps`, `TypeConversionOps`, and `KvCacheOps`), and `from_dir_with_dtype` rejects dtypes that the runtime cannot compute, such as `DType::F16` on `WgpuRuntime`.
 
 ### Added
@@ -38,11 +37,12 @@ Each release must have a non-empty section here before it can be tagged — `.gi
 
 ### Changed
 
+- `voxr` and `voxr-narrate` now require `boostr 0.13`; update your `boostr` dependency to match.
 - `WhisperBundle` caches a 16 kHz `MelFrontend` across transcriptions instead of rebuilding the Hann window and mel filterbank on each call.
 
 ## [0.10.0] - 2026-11-29
 
-### Breaking
+### Changed
 
 - `numr`, `boostr`: Requires `numr 1.0` and `boostr 0.12`. Update callers to those versions.
 
