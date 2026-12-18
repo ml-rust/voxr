@@ -148,6 +148,16 @@ pub fn enhance_with_noise_profile(
     let rate_f = rate as f64;
     let mut work = samples.to_vec();
 
+    if !opts.highpass_hz.is_finite() || opts.highpass_hz < 0.0 {
+        return Err(Error::InvalidArgument {
+            arg: "highpass_hz",
+            reason: format!(
+                "highpass_hz must be finite and >= 0.0, got {}",
+                opts.highpass_hz
+            ),
+        });
+    }
+
     let mut filtered_noise = None;
     if opts.highpass_hz > 0.0 {
         let mut hp = HighpassFilter::new(rate, opts.highpass_hz).map_err(|err| match err {
@@ -503,5 +513,36 @@ mod tests {
         let msg = err.to_string();
         assert!(msg.contains("presence_corner_hz"), "{msg}");
         assert!(msg.contains("4000"), "{msg}");
+    }
+
+    #[test]
+    fn negative_or_non_finite_highpass_hz_is_rejected() {
+        let tone: Vec<f32> = (0..1600)
+            .map(|i| 0.2 * (std::f64::consts::TAU * 440.0 * i as f64 / 16_000.0).sin() as f32)
+            .collect();
+
+        for bad in [-1.0, -70.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            let opts = EnhanceOptions {
+                highpass_hz: bad,
+                ..EnhanceOptions::default()
+            };
+            let err = enhance(&tone, 16_000, opts).expect_err("invalid highpass_hz must fail");
+            assert!(
+                matches!(
+                    err,
+                    Error::InvalidArgument {
+                        arg: "highpass_hz",
+                        ..
+                    }
+                ),
+                "highpass_hz={bad}: {err}"
+            );
+        }
+
+        let bypass_opts = EnhanceOptions {
+            highpass_hz: 0.0,
+            ..EnhanceOptions::default()
+        };
+        assert!(enhance(&tone, 16_000, bypass_opts).is_ok());
     }
 }

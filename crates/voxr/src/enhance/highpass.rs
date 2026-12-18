@@ -43,6 +43,8 @@ pub(crate) fn design_highpass(rate: u32, corner_hz: f64) -> Result<Coefficients<
 /// Keeps internal biquad state in `f64` across chunks and casts output samples back to `f32`.
 #[derive(Debug, Clone)]
 pub struct HighpassFilter {
+    rate: u32,
+    corner_hz: f64,
     coeffs: Coefficients<f64>,
     section: DirectForm2Transposed<f64>,
 }
@@ -54,24 +56,66 @@ impl HighpassFilter {
     pub fn new(rate: u32, corner_hz: f64) -> Result<Self> {
         let coeffs = design_highpass(rate, corner_hz)?;
         Ok(Self {
+            rate,
+            corner_hz,
             coeffs,
             section: DirectForm2Transposed::new(coeffs),
         })
     }
 
+    /// Configured sample rate in Hz.
+    pub fn sample_rate(&self) -> u32 {
+        self.rate
+    }
+
+    /// Configured high-pass corner frequency in Hz.
+    pub fn corner_hz(&self) -> f64 {
+        self.corner_hz
+    }
+
     /// Filter `samples` in place with zero heap allocation.
+    ///
+    /// Non-finite input samples (`NaN`, `±inf`) are treated as `0.0`.
     pub fn process_in_place(&mut self, samples: &mut [f32]) {
         for s in samples.iter_mut() {
-            *s = self.section.run(*s as f64) as f32;
+            let x = if s.is_finite() { *s as f64 } else { 0.0 };
+            *s = self.section.run(x) as f32;
         }
     }
 
     /// Filter `samples` and return a newly allocated output buffer.
+    ///
+    /// Non-finite input samples (`NaN`, `±inf`) are treated as `0.0`.
     pub fn process_chunk(&mut self, samples: &[f32]) -> Vec<f32> {
-        samples
-            .iter()
-            .map(|&s| self.section.run(s as f64) as f32)
-            .collect()
+        let mut out = vec![0.0f32; samples.len()];
+        self.process_chunk_inner(samples, &mut out);
+        out
+    }
+
+    /// Filter `samples` into caller-supplied `out` with zero heap allocation.
+    ///
+    /// Non-finite input samples (`NaN`, `±inf`) are treated as `0.0`.
+    /// Returns [`Error::InvalidArgument`] when `out.len() != samples.len()`.
+    pub fn process_chunk_into(&mut self, samples: &[f32], out: &mut [f32]) -> Result<()> {
+        if out.len() != samples.len() {
+            return Err(Error::InvalidArgument {
+                arg: "out",
+                reason: format!(
+                    "out length ({}) must match samples length ({})",
+                    out.len(),
+                    samples.len()
+                ),
+            });
+        }
+        self.process_chunk_inner(samples, out);
+        Ok(())
+    }
+
+    fn process_chunk_inner(&mut self, samples: &[f32], out: &mut [f32]) {
+        for (&s, slot) in samples.iter().zip(out.iter_mut()) {
+            let x = if s.is_finite() { s as f64 } else { 0.0 };
+            *slot = self.section.run(x) as f32;
+        }
     }
 
     /// Reset internal filter state to zero without allocating.
@@ -241,5 +285,59 @@ mod tests {
             .collect();
         let clip_out = highpass(&clipping, RATE, 80.0).unwrap();
         assert!(clip_out.iter().all(|s| s.is_finite()));
+    }
+
+    #[test]
+    fn accessors_and_process_chunk_into_match_batch_and_reject_mismatch() {
+        let mut filter = HighpassFilter::new(RATE, 80.0).unwrap();
+        assert_eq!(filter.sample_rate(), RATE);
+        assert_eq!(filter.corner_hz(), 80.0);
+
+        assert!(filter.process_chunk_into(&[], &mut []).is_ok());
+        let mut bad_out = [0.0f32; 3];
+        assert_invalid_arg(filter.process_chunk_into(&[0.1, 0.2], &mut bad_out), "out");
+
+        let input = sine_wave(RATE, 440.0, 512);
+        let expected = highpass(&input, RATE, 80.0).unwrap();
+        let mut got = vec![0.0f32; input.len()];
+        filter
+            .process_chunk_into(&input[..123], &mut got[..123])
+            .unwrap();
+        filter
+            .process_chunk_into(&input[123..], &mut got[123..])
+            .unwrap();
+        for (a, b) in got.iter().zip(expected.iter()) {
+            assert_eq!(a.to_bits(), b.to_bits());
+        }
+    }
+
+    #[test]
+    fn non_finite_inputs_are_sanitized_to_zero() {
+        let mut dirty = sine_wave(RATE, 440.0, 256);
+        dirty[10] = f32::NAN;
+        dirty[50] = f32::INFINITY;
+        dirty[100] = f32::NEG_INFINITY;
+
+        let mut clean = dirty.clone();
+        clean[10] = 0.0;
+        clean[50] = 0.0;
+        clean[100] = 0.0;
+
+        let expected = highpass(&clean, RATE, 80.0).unwrap();
+
+        let mut f_chunk = HighpassFilter::new(RATE, 80.0).unwrap();
+        let out_chunk = f_chunk.process_chunk(&dirty);
+        assert!(out_chunk.iter().all(|s| s.is_finite()));
+        assert_eq!(out_chunk, expected);
+
+        let mut f_into = HighpassFilter::new(RATE, 80.0).unwrap();
+        let mut out_into = vec![0.0f32; dirty.len()];
+        f_into.process_chunk_into(&dirty, &mut out_into).unwrap();
+        assert_eq!(out_into, expected);
+
+        let mut f_in_place = HighpassFilter::new(RATE, 80.0).unwrap();
+        let mut out_in_place = dirty;
+        f_in_place.process_in_place(&mut out_in_place);
+        assert_eq!(out_in_place, expected);
     }
 }
