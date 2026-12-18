@@ -619,6 +619,11 @@ impl VadStreamSegmenter {
         self.in_speech
     }
 
+    /// Buffered audio samples of the active speech segment (empty when idle).
+    pub fn active_audio(&self) -> &[f32] {
+        &self.speech_buf
+    }
+
     /// Total number of samples pushed since creation or last [`reset`](Self::reset).
     pub fn total_samples(&self) -> usize {
         self.total_samples
@@ -713,6 +718,11 @@ impl<R: Runtime<DType = DType>> VadStreamGate<R> {
     /// Active segmenter options.
     pub fn options(&self) -> &VadStreamOptions {
         self.segmenter.options()
+    }
+
+    /// Buffered audio samples of the active speech segment (empty when idle).
+    pub fn active_audio(&self) -> &[f32] {
+        self.segmenter.active_audio()
     }
 
     /// Consume the stream gate and return its constituent [`VadGate`] and
@@ -1179,5 +1189,48 @@ mod tests {
         // Idempotent flush at end.
         let _ = stream.flush();
         assert!(stream.flush().is_none());
+        assert!(stream.active_audio().is_empty());
+    }
+
+    #[test]
+    fn active_audio_tracks_buffered_speech_and_clears_when_idle() {
+        let opts = VadStreamOptions {
+            threshold: 0.5,
+            neg_threshold: Some(0.3),
+            onset_frames: 2,
+            pre_roll_ms: 100,
+            hangover_silence_ms: 200,
+            min_speech_ms: 100,
+            max_speech_ms: None,
+        };
+        let mut seg = VadStreamSegmenter::new(1000, 100, opts).expect("segmenter");
+        assert!(seg.active_audio().is_empty());
+
+        // Pre-roll silence [0..100] and partial onset [100..200]: still idle.
+        seg.push(0.1, &ramp_chunk(0, 100)).unwrap();
+        assert!(seg.active_audio().is_empty());
+        seg.push(0.8, &ramp_chunk(100, 100)).unwrap();
+        assert!(seg.active_audio().is_empty());
+
+        // Onset confirmed at [200..300]: active_audio holds pre-roll + onset [0..300].
+        let ev = seg.push(0.8, &ramp_chunk(200, 100)).unwrap();
+        assert!(matches!(ev, VadStreamEvent::SpeechStart { .. }));
+        assert_eq!(seg.active_audio(), ramp_chunk(0, 300));
+
+        // First hangover silence chunk [300..400]: still in speech, buffered.
+        seg.push(0.1, &ramp_chunk(300, 100)).unwrap();
+        assert_eq!(seg.active_audio(), ramp_chunk(0, 400));
+
+        // Second hangover silence chunk [400..500] closes segment -> active_audio empty.
+        let end_ev = seg.push(0.1, &ramp_chunk(400, 100)).unwrap();
+        assert!(matches!(end_ev, VadStreamEvent::SpeechEnd { .. }));
+        assert!(seg.active_audio().is_empty());
+
+        // Also check VadStreamGate forwarding.
+        let device = CpuDevice::new();
+        let vad = synthetic_vad(VadConfig::silero_16k(), &device);
+        let gate = VadStreamGate::from_vad(vad, device, VadStreamOptions::default()).unwrap();
+        assert_eq!(gate.active_audio(), gate.segmenter().active_audio());
+        assert!(gate.active_audio().is_empty());
     }
 }
