@@ -23,13 +23,16 @@ pub trait TtsEngine: Send + Sync {
     /// Render `text` in `voice` at `speed`, handing the waveform to `sink`
     /// in order, chunk by chunk, as it becomes available.
     ///
-    /// The concatenation of every chunk equals the first take of the same
-    /// request: [`TtsEngine::synthesize`]'s output whenever that take is
-    /// kept. An engine that retries a bad take in `synthesize`, as VoxCPM2
-    /// does, streams one take and never retries it. A `sink` error aborts the render and is
-    /// returned as-is, so a caller whose client went away can stop the
-    /// engine mid-utterance. The default renders whole and hands over one
-    /// chunk; an engine that can decode incrementally overrides it.
+    /// The concatenation of every chunk normally matches the first take of
+    /// [`TtsEngine::synthesize`]. Engines that optimize for low time to first
+    /// audio can pre-chunk and crossfade at sentence or clause boundaries, so
+    /// streamed output is not guaranteed to be bit-identical to batch
+    /// `synthesize`. An engine that retries a bad take in `synthesize`, as
+    /// VoxCPM2 does, streams one take and never retries it. A `sink` error
+    /// aborts the render and is returned as-is, so a caller whose client went
+    /// away can stop the engine mid-utterance. The default renders whole and
+    /// hands over one chunk; an engine that can decode incrementally overrides
+    /// it.
     fn synthesize_stream(
         &self,
         text: &str,

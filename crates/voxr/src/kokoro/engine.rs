@@ -14,6 +14,7 @@
 //! `NotImplemented` exactly as it always did.
 
 use crate::error::{Error, Result};
+use crate::kokoro::crossfade::{CrossfadeWriter, DEFAULT_CROSSFADE_MS};
 use crate::kokoro::g2p::{Dialect, KokoroG2p, KokoroG2pModels, phonemes_to_input_ids};
 use crate::kokoro::voice::VoiceResolver;
 use boostr::model::audio::kokoro::{
@@ -163,6 +164,65 @@ where
         speed: f32,
         seed: Option<u64>,
     ) -> Result<Vec<f32>> {
+        let mut waveform = Vec::new();
+        self.synthesize_chunks(text, voice_spec, speed, seed, false, |samples| {
+            waveform.extend_from_slice(samples);
+            Ok(())
+        })?;
+        if waveform.is_empty() {
+            return Err(empty_vocab_error());
+        }
+        Ok(waveform)
+    }
+
+    /// Streams synthesized PCM chunks to `sink` as each sentence/clause chunk
+    /// finishes rendering, with an 8 ms raised-cosine crossfade between
+    /// consecutive chunks to avoid boundary clicks.
+    ///
+    /// Uses a smaller 80-150 phoneme chunk budget than [`Self::synthesize`]
+    /// for lower time to first audio. A `sink` error aborts rendering and is
+    /// returned as-is.
+    pub fn synthesize_stream(
+        &self,
+        text: &str,
+        voice_spec: &str,
+        speed: f32,
+        sink: &mut dyn FnMut(&[f32]) -> Result<()>,
+    ) -> Result<()> {
+        self.synthesize_stream_seeded(text, voice_spec, speed, self.seed, sink)
+    }
+
+    /// [`synthesize_stream`](Self::synthesize_stream) with the harmonic source
+    /// drawn from `seed` for this call alone. Each chunk keeps its own
+    /// `pack[len(ps) - 1]` voice-style row and mixes `seed` with its chunk
+    /// index via [`chunk_seed`].
+    pub fn synthesize_stream_seeded(
+        &self,
+        text: &str,
+        voice_spec: &str,
+        speed: f32,
+        seed: Option<u64>,
+        sink: &mut dyn FnMut(&[f32]) -> Result<()>,
+    ) -> Result<()> {
+        let mut writer = CrossfadeWriter::new(self.sample_rate(), DEFAULT_CROSSFADE_MS);
+        self.synthesize_chunks(text, voice_spec, speed, seed, true, |samples| {
+            writer.push(samples, sink)
+        })?;
+        if writer.is_empty() {
+            return Err(empty_vocab_error());
+        }
+        writer.finish(sink)
+    }
+
+    fn synthesize_chunks(
+        &self,
+        text: &str,
+        voice_spec: &str,
+        speed: f32,
+        seed: Option<u64>,
+        stream: bool,
+        mut on_chunk: impl FnMut(&[f32]) -> Result<()>,
+    ) -> Result<()> {
         if text.is_empty() {
             return Err(Error::InvalidArgument {
                 arg: "text",
@@ -178,12 +238,15 @@ where
 
         // 1. Dialect from the voice id, G2P + chunk the text.
         let dialect = Dialect::from_voice_id(voice_id(voice_spec))?;
-        let chunks = self.g2p.chunks(text, dialect)?;
+        let chunks = if stream {
+            self.g2p.chunks_stream(text, dialect)?
+        } else {
+            self.g2p.chunks(text, dialect)?
+        };
 
         // 2. Resolve + load the voice pack once; each chunk picks its own row.
         let voice_pack = self.resolver.load::<R>(voice_spec, &self.device)?;
 
-        let mut waveform = Vec::new();
         for (index, chunk) in chunks.iter().enumerate() {
             // Phonemes → ids → [1, T_phon] tensor, reference Kokoro's
             // `KModel.forward`: one id per known phoneme character,
@@ -206,19 +269,20 @@ where
             let chunk_waveform =
                 self.model
                     .synthesize(self.client.as_ref(), &token_ids, &voice_row, &opts)?;
-            waveform.extend(chunk_waveform.contiguous()?.to_vec::<f32>());
+            let samples = chunk_waveform.contiguous()?.to_vec::<f32>();
+            on_chunk(&samples)?;
         }
-
-        if waveform.is_empty() {
-            return Err(Error::DataError {
-                reason: "no phonemes mapped to vocab — check that G2P and vocab agree".into(),
-            });
-        }
-        Ok(waveform)
+        Ok(())
     }
 
     pub fn sample_rate(&self) -> u32 {
         self.model.config.sample_rate
+    }
+}
+
+fn empty_vocab_error() -> Error {
+    Error::DataError {
+        reason: "no phonemes mapped to vocab — check that G2P and vocab agree".into(),
     }
 }
 
@@ -247,6 +311,16 @@ where
 {
     fn synthesize(&self, text: &str, voice: &str, speed: f32) -> Result<Vec<f32>> {
         KokoroEngine::synthesize(self, text, voice, speed)
+    }
+
+    fn synthesize_stream(
+        &self,
+        text: &str,
+        voice: &str,
+        speed: f32,
+        sink: &mut dyn FnMut(&[f32]) -> Result<()>,
+    ) -> Result<()> {
+        KokoroEngine::synthesize_stream(self, text, voice, speed, sink)
     }
 
     fn sample_rate(&self) -> u32 {

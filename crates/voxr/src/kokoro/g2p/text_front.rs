@@ -4,10 +4,12 @@
 
 use std::sync::Arc;
 
-use super::chunk::{en_tokenize, split_segments};
+use super::chunk::{
+    STREAM_MAX_PHONEMES, STREAM_MIN_PHONEMES, en_tokenize, en_tokenize_stream, split_segments,
+};
 use super::dialect::Dialect;
 use crate::error::{Error, Result};
-use crate::g2p::misaki::{KOKORO_UNK, MisakiG2p, OovFallback, TextFrontEnd};
+use crate::g2p::misaki::{KOKORO_UNK, MToken, MisakiG2p, OovFallback, TextFrontEnd};
 
 pub use super::chunk::TextChunk;
 
@@ -60,6 +62,24 @@ impl KokoroG2p {
     ///
     /// Errs when every segment produces no phonemes at all.
     pub fn chunks(&self, text: &str, dialect: Dialect) -> Result<Vec<TextChunk>> {
+        self.chunks_with(text, dialect, en_tokenize)
+    }
+
+    /// Phonemizes `text` and cuts it into smaller sentence/clause chunks
+    /// targeting 80-150 phoneme characters for low-latency streaming.
+    /// Chunks with no phonemes are dropped.
+    ///
+    /// Errs when every segment produces no phonemes at all.
+    pub fn chunks_stream(&self, text: &str, dialect: Dialect) -> Result<Vec<TextChunk>> {
+        self.chunks_with(text, dialect, |tokens| {
+            en_tokenize_stream(tokens, STREAM_MIN_PHONEMES, STREAM_MAX_PHONEMES)
+        })
+    }
+
+    fn chunks_with<F>(&self, text: &str, dialect: Dialect, chunker: F) -> Result<Vec<TextChunk>>
+    where
+        F: Fn(Vec<MToken>) -> Vec<TextChunk>,
+    {
         let g2p = match dialect {
             Dialect::Us => &self.us,
             Dialect::Gb => &self.gb,
@@ -71,7 +91,7 @@ impl KokoroG2p {
             }
             let phonemized = g2p.phonemize_text(segment)?;
             out.extend(
-                en_tokenize(phonemized.tokens)
+                chunker(phonemized.tokens)
                     .into_iter()
                     .filter(|c| !c.phonemes.is_empty()),
             );
