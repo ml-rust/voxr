@@ -5,7 +5,8 @@ use std::path::{Path, PathBuf};
 use boostr::model::audio::smart_turn::{
     SMART_TURN_SAMPLE_RATE, SmartTurn, SmartTurnConfig, SmartTurnFeatureExtractor,
 };
-use boostr::quant::traits::{DequantOps, QuantMatmulOps};
+use boostr::quant::QuantFormat;
+use boostr::quant::traits::{DequantOps, QuantMatmulOps, QuantizeOps};
 use numr::dtype::DType;
 use numr::ops::{
     ActivationOps, BinaryOps, ConvOps, MatmulOps, NormalizationOps, ReduceOps, ScalarOps, ShapeOps,
@@ -83,6 +84,30 @@ impl<R: Runtime<DType = DType>> SmartTurnBundle<R> {
         Self::new(model)
     }
 
+    /// Load a Smart Turn v3 `.gguf` file.
+    pub fn from_gguf<P: AsRef<Path>>(path: P, device: &R::Device) -> Result<Self>
+    where
+        R::Client: DequantOps<R> + ShapeOps<R>,
+    {
+        let model = SmartTurn::<R>::from_gguf(path, device)?;
+        Self::new(model)
+    }
+
+    /// Load a Smart Turn v3 `.safetensors` file and quantize eligible 2D
+    /// encoder linear weights to `format`.
+    pub fn from_safetensors_quantized<P: AsRef<Path>, C: QuantizeOps<R>>(
+        path: P,
+        format: QuantFormat,
+        device: &R::Device,
+        client: &C,
+    ) -> Result<Self>
+    where
+        R::Client: DequantOps<R>,
+    {
+        let model = SmartTurn::<R>::from_safetensors_quantized(path, format, device, client)?;
+        Self::new(model)
+    }
+
     /// Load a Smart Turn v3 `.safetensors` file and cast weights and mel inputs
     /// to `dtype`.
     ///
@@ -101,22 +126,29 @@ impl<R: Runtime<DType = DType>> SmartTurnBundle<R> {
         Self::with_mel_dtype(model, dtype)
     }
 
-    /// Load a Smart Turn v3 checkpoint from a `.safetensors` file or directory.
+    /// Load a Smart Turn v3 checkpoint from a `.safetensors`/`.gguf` file or directory.
     ///
     /// Probes `model.safetensors`, `smart-turn-v3.2.safetensors`,
     /// `smart-turn-v3.1.safetensors`, `smart-turn-v3.0.safetensors`,
-    /// `smart-turn-v3.safetensors`, and then a unique `*.safetensors` file in
-    /// that order.
+    /// `smart-turn-v3.safetensors`, then a unique `*.safetensors` file, and
+    /// finally a unique `*.gguf` file in that order.
     pub fn from_dir<P: AsRef<Path>>(dir: P, device: &R::Device) -> Result<Self>
     where
-        R::Client: DequantOps<R>,
+        R::Client: DequantOps<R> + ShapeOps<R>,
     {
         let path = resolve_checkpoint(dir.as_ref())?;
-        Self::from_safetensors(path, device)
+        if is_extension(&path, "gguf") {
+            Self::from_gguf(path, device)
+        } else {
+            Self::from_safetensors(path, device)
+        }
     }
 
-    /// Load a Smart Turn v3 checkpoint from a file or directory, casting weights
-    /// and mel inputs to `dtype`.
+    /// Load a Smart Turn v3 `.safetensors` checkpoint from a file or directory,
+    /// casting weights and mel inputs to `dtype`.
+    ///
+    /// Rejects `.gguf` checkpoints with [`Error::ModelError`]; use
+    /// [`Self::from_gguf`] or [`Self::from_dir`] instead.
     pub fn from_dir_with_dtype<P: AsRef<Path>, C: TypeConversionOps<R>>(
         dir: P,
         device: &R::Device,
@@ -128,6 +160,14 @@ impl<R: Runtime<DType = DType>> SmartTurnBundle<R> {
     {
         validate_compute_dtype::<R>(dtype)?;
         let path = resolve_checkpoint(dir.as_ref())?;
+        if is_extension(&path, "gguf") {
+            return Err(Error::ModelError {
+                reason: format!(
+                    "SmartTurnBundle::from_dir_with_dtype supports .safetensors checkpoints only, got {}; use SmartTurnBundle::from_gguf or SmartTurnBundle::from_dir",
+                    path.display()
+                ),
+            });
+        }
         Self::from_safetensors_with_dtype(path, device, client, dtype)
     }
 
@@ -423,6 +463,12 @@ fn validate_compute_dtype<R: Runtime<DType = DType>>(dtype: DType) -> Result<()>
     Ok(())
 }
 
+fn is_extension(path: &Path, ext: &str) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case(ext))
+}
+
 fn resolve_checkpoint(path: &Path) -> Result<PathBuf> {
     if path.is_file() {
         return Ok(path.to_path_buf());
@@ -430,7 +476,7 @@ fn resolve_checkpoint(path: &Path) -> Result<PathBuf> {
     if !path.is_dir() {
         return Err(Error::ModelError {
             reason: format!(
-                "Smart Turn path does not exist: {}; pass a checkpoint directory or .safetensors file",
+                "Smart Turn path does not exist: {}; pass a checkpoint directory, .safetensors file, or .gguf file",
                 path.display()
             ),
         });
@@ -447,50 +493,68 @@ fn resolve_checkpoint(path: &Path) -> Result<PathBuf> {
         reason: format!("reading {}: {e}", path.display()),
     })?;
     let mut safetensors = Vec::new();
+    let mut ggufs = Vec::new();
     for entry in entries {
         let entry_path = entry
             .map_err(|e| Error::ModelError {
                 reason: format!("reading {}: {e}", path.display()),
             })?
             .path();
-        let is_st = entry_path.is_file()
-            && entry_path
-                .extension()
-                .and_then(|ext| ext.to_str())
-                .is_some_and(|ext| ext.eq_ignore_ascii_case("safetensors"));
-        if is_st {
+        if !entry_path.is_file() {
+            continue;
+        }
+        if is_extension(&entry_path, "safetensors") {
             safetensors.push(entry_path);
+        } else if is_extension(&entry_path, "gguf") {
+            ggufs.push(entry_path);
         }
     }
     safetensors.sort();
+    ggufs.sort();
 
     match safetensors.as_slice() {
+        [single] => return Ok(single.clone()),
+        [] => {}
+        many => {
+            return Err(Error::ModelError {
+                reason: format!(
+                    "multiple *.safetensors files found in {} ({}); pass the desired file directly to SmartTurnBundle::from_safetensors",
+                    path.display(),
+                    join_file_names(many)
+                ),
+            });
+        }
+    }
+
+    match ggufs.as_slice() {
         [single] => Ok(single.clone()),
         [] => Err(Error::ModelError {
             reason: format!(
-                "no Smart Turn checkpoint found in {}; expected {}, or a single *.safetensors file",
+                "no Smart Turn checkpoint found in {}; expected {}, a single *.safetensors file, or a single *.gguf file",
                 path.display(),
                 CANDIDATE_FILENAMES.join(", ")
             ),
         }),
-        many => {
-            let names: Vec<String> = many
-                .iter()
-                .map(|p| {
-                    p.file_name()
-                        .and_then(|n| n.to_str())
-                        .map_or_else(|| p.display().to_string(), str::to_string)
-                })
-                .collect();
-            Err(Error::ModelError {
-                reason: format!(
-                    "multiple *.safetensors files found in {} ({}); pass the desired file directly to SmartTurnBundle::from_safetensors",
-                    path.display(),
-                    names.join(", ")
-                ),
-            })
-        }
+        many => Err(Error::ModelError {
+            reason: format!(
+                "multiple *.gguf files found in {} ({}); pass the desired file directly to SmartTurnBundle::from_gguf",
+                path.display(),
+                join_file_names(many)
+            ),
+        }),
     }
+}
+
+fn join_file_names(paths: &[PathBuf]) -> String {
+    paths
+        .iter()
+        .map(|p| {
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .map_or_else(|| p.display().to_string(), str::to_string)
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 #[cfg(test)]
@@ -785,6 +849,51 @@ mod tests {
         let by_candidate = SmartTurnBundle::<CpuRuntime>::from_dir(dir.path(), &device)
             .expect("candidate filename takes priority");
         assert_eq!(by_candidate.config(), &SmartTurnConfig::v3_default());
+
+        // Single *.gguf fallback resolves to the .gguf file.
+        let gguf_dir = tempfile::tempdir().expect("gguf tempdir");
+        let gguf_a = gguf_dir.path().join("alpha.gguf");
+        std::fs::write(&gguf_a, b"not-a-gguf").expect("write dummy gguf");
+        assert_eq!(
+            resolve_checkpoint(gguf_dir.path()).expect("resolve single gguf"),
+            gguf_a
+        );
+
+        // from_dir_with_dtype rejects .gguf file and single-.gguf directory.
+        let client = CpuRuntime::default_client(&device);
+        for gguf_target in [gguf_a.as_path(), gguf_dir.path()] {
+            let err = SmartTurnBundle::<CpuRuntime>::from_dir_with_dtype(
+                gguf_target,
+                &device,
+                &client,
+                DType::F32,
+            )
+            .expect_err("from_dir_with_dtype must reject gguf");
+            assert!(matches!(err, Error::ModelError { .. }), "{err}");
+            assert!(err.to_string().contains(".safetensors"), "{err}");
+        }
+
+        // Multiple *.gguf files -> ModelError listing both filenames.
+        let gguf_b = gguf_dir.path().join("beta.gguf");
+        std::fs::write(&gguf_b, b"not-a-gguf").expect("write second dummy gguf");
+        let err = SmartTurnBundle::<CpuRuntime>::from_dir(gguf_dir.path(), &device)
+            .expect_err("ambiguous gguf dir must fail");
+        assert!(matches!(err, Error::ModelError { .. }), "{err}");
+        let msg = err.to_string();
+        assert!(msg.contains("alpha.gguf"), "{msg}");
+        assert!(msg.contains("beta.gguf"), "{msg}");
+
+        // *.safetensors takes precedence over *.gguf in the same directory.
+        let mixed_dir = tempfile::tempdir().expect("mixed tempdir");
+        write_synthetic_smart_turn_safetensors(
+            &mixed_dir.path().join("custom-turn.safetensors"),
+            SaveDtype::F32,
+        );
+        std::fs::write(mixed_dir.path().join("fallback.gguf"), b"not-a-gguf")
+            .expect("write dummy gguf");
+        let by_precedence = SmartTurnBundle::<CpuRuntime>::from_dir(mixed_dir.path(), &device)
+            .expect("safetensors must take precedence over gguf");
+        assert_eq!(by_precedence.mel_dtype(), DType::F32);
     }
 
     #[test]
