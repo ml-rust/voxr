@@ -46,6 +46,8 @@ pub mod corpus;
 pub mod decode;
 #[cfg(feature = "kokoro")]
 pub mod kokoro;
+#[cfg(feature = "moonshine")]
+pub mod moonshine;
 #[cfg(feature = "tts")]
 pub mod tts;
 #[cfg(feature = "smart-turn")]
@@ -76,6 +78,8 @@ pub use eval::{
 };
 pub use ffmpeg::{ffmpeg_program, ffprobe_program};
 pub use lang::{Lang, LangTag};
+#[cfg(feature = "moonshine")]
+pub use moonshine::{MoonshineBundle, MoonshineClient, MoonshineStream};
 pub use pitch::{PitchOptions, PitchTrack, estimate_pitch};
 pub use quality::{TakeQuality, measure_quality};
 pub use resample::{

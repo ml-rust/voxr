@@ -141,6 +141,9 @@ voxcpm = ["boostr/voxcpm", "tts", "decode"]
 # config and one-call `transcribe` here. Does NOT imply `vad`;
 # `WhisperBundle::transcribe_segments` needs both.
 whisper = ["boostr/whisper", "decode"]
+# Moonshine v2 Streaming transcription: weights and streaming caches from boostr,
+# tokenizer and batch/streaming API here.
+moonshine = ["boostr/moonshine", "decode"]
 # VITS (MMS-TTS) synthesis: the model from boostr, the character tokenizer
 # here. Romanizes the text with uroman for an `is_uroman: true` checkpoint.
 # Refuses at load any checkpoint needing phonemization
@@ -177,6 +180,7 @@ features = [
   "kokoro",
   "voxcpm",
   "whisper",
+  "moonshine",
   "vits",
   "vad",
   "smart-turn",
@@ -293,6 +297,10 @@ required-features = ["kokoro"]
 [[example]]
 name = "transcribe"
 required-features = ["whisper"]
+
+[[example]]
+name = "moonshine_bench"
+required-features = ["moonshine"]
 
 [[example]]
 name = "codec_hnr_ceiling"
