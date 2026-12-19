@@ -303,6 +303,10 @@ name = "moonshine_bench"
 required-features = ["moonshine"]
 
 [[example]]
+name = "smart_turn_bench"
+required-features = ["smart-turn"]
+
+[[example]]
 name = "codec_hnr_ceiling"
 required-features = ["neucodec", "decode"]
 
