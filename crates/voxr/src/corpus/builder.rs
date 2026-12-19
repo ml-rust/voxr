@@ -330,6 +330,7 @@ impl<R: Runtime<DType = DType>> SpeechCorpusBuilder<R> {
             language: opts.language,
             translate: false,
             max_new_tokens: opts.max_new_tokens,
+            ..Default::default()
         };
 
         let mut out = Vec::with_capacity(segments.len());

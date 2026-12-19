@@ -126,6 +126,7 @@ impl<R: Runtime<DType = DType>> IntelligibilityScorer<R> {
             language,
             translate: false,
             max_new_tokens: None,
+            ..Default::default()
         };
         let transcript = if samples_16k.len() <= WHISPER_WINDOW_SECS * WHISPER_RATE {
             self.bundle

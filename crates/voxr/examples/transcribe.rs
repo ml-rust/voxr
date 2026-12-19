@@ -236,6 +236,7 @@ where
         language: Some(&args.language),
         translate: args.translate,
         max_new_tokens: None,
+        ..Default::default()
     };
 
     let mut failed = 0usize;

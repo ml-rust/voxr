@@ -264,6 +264,7 @@ fn whisper_tiny_end_to_end_from_samples() {
                 language: Some(&reference.language),
                 translate: false,
                 max_new_tokens: Some(reference.token_ids.len() + 16),
+                ..Default::default()
             },
         )
         .expect("whisper transcribe");
@@ -350,6 +351,7 @@ fn whisper_transcribe_segments_covers_each_range() {
         // repetition loop on that range — so any other budget diverges.
         // See `crates/voxr/tests/tools/whisper/make_whisper_asr_reference.py`.
         max_new_tokens: Some(48),
+        ..Default::default()
     };
 
     let out = bundle

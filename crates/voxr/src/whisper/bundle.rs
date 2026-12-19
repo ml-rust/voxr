@@ -1045,12 +1045,128 @@ mod tests {
                 language: Some("en"),
                 translate: false,
                 max_new_tokens: Some(2),
+                ..Default::default()
             };
             let out = bundle
                 .transcribe(&client, &samples, 16_000, &opts)
                 .unwrap_or_else(|e| panic!("transcribe({name}) failed: {e}"));
             assert_eq!(out.language, Some("en"));
             assert!(out.tokens.len() <= 2);
+        }
+    }
+
+    #[test]
+    fn allowed_languages_pins_restricts_biases_and_rejects_invalid_inputs() {
+        use crate::whisper::TranscribeOptions;
+        use boostr::quant::QuantFormat;
+        use numr::runtime::cpu::{CpuDevice, CpuRuntime};
+
+        let device = CpuDevice::new();
+        let client = CpuRuntime::default_client(&device);
+        let dir = tempfile::tempdir().unwrap();
+        let gguf_path = dir.path().join("tiny-q8_0.gguf");
+        write_synthetic_whisper_gguf(&gguf_path, 64, 2, 51865, 1500, 448, QuantFormat::Q8_0);
+        let bundle =
+            WhisperBundle::<CpuRuntime>::from_gguf(&gguf_path, &device).expect("load synthetic");
+        let samples = vec![0.01f32; 1600];
+
+        // Single allowed language pins directly without running detection.
+        let single_opts = TranscribeOptions {
+            allowed_languages: Some(&["en"]),
+            max_new_tokens: Some(1),
+            ..Default::default()
+        };
+        let single_out = bundle
+            .transcribe(&client, &samples, 16_000, &single_opts)
+            .expect("single allowed language");
+        assert_eq!(single_out.language, Some("en"));
+
+        // Duplicate entries resolving to one language also pin directly.
+        let dup_opts = TranscribeOptions {
+            allowed_languages: Some(&["en", "en"]),
+            max_new_tokens: Some(1),
+            ..Default::default()
+        };
+        let dup_out = bundle
+            .transcribe(&client, &samples, 16_000, &dup_opts)
+            .expect("deduped single allowed language");
+        assert_eq!(dup_out.language, Some("en"));
+
+        // Multi-language candidate list never returns a language outside the set.
+        let pair_opts = TranscribeOptions {
+            allowed_languages: Some(&["en", "ms"]),
+            max_new_tokens: Some(1),
+            ..Default::default()
+        };
+        let pair_out = bundle
+            .transcribe(&client, &samples, 16_000, &pair_opts)
+            .expect("pair allowed languages");
+        assert!(
+            matches!(pair_out.language, Some("en") | Some("ms")),
+            "unexpected language {:?}",
+            pair_out.language
+        );
+
+        // Large positive primary bias selects allowed_languages[0].
+        for primary in ["en", "ms"] {
+            let candidates = if primary == "en" {
+                ["en", "ms"]
+            } else {
+                ["ms", "en"]
+            };
+            let bias_opts = TranscribeOptions {
+                allowed_languages: Some(&candidates),
+                primary_language_bias: 1_000.0,
+                max_new_tokens: Some(1),
+                ..Default::default()
+            };
+            let bias_out = bundle
+                .transcribe(&client, &samples, 16_000, &bias_opts)
+                .expect("biased allowed languages");
+            assert_eq!(bias_out.language, Some(primary));
+        }
+
+        // Unknown language code returns Error::InvalidArgument.
+        let bad_lang_opts = TranscribeOptions {
+            allowed_languages: Some(&["en", "not-a-lang"]),
+            max_new_tokens: Some(1),
+            ..Default::default()
+        };
+        let err = bundle
+            .transcribe(&client, &samples, 16_000, &bad_lang_opts)
+            .expect_err("unknown allowed language must fail");
+        assert!(
+            matches!(
+                err,
+                crate::error::Error::InvalidArgument {
+                    arg: "allowed_languages",
+                    ..
+                }
+            ),
+            "unexpected error: {err:?}"
+        );
+
+        // Non-finite primary_language_bias returns Error::InvalidArgument.
+        for bad_bias in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let bad_bias_opts = TranscribeOptions {
+                allowed_languages: Some(&["en", "ms"]),
+                primary_language_bias: bad_bias,
+                max_new_tokens: Some(1),
+                ..Default::default()
+            };
+            let err = bundle
+                .transcribe(&client, &samples, 16_000, &bad_bias_opts)
+                .expect_err("non-finite primary_language_bias must fail");
+            assert!(
+                matches!(
+                    err,
+                    crate::error::Error::InvalidArgument {
+                        arg: "primary_language_bias",
+                        ..
+                    }
+                ),
+                "unexpected error: {err:?}"
+            );
         }
     }
 
@@ -1076,6 +1192,7 @@ mod tests {
             language: Some("en"),
             translate: false,
             max_new_tokens: Some(2),
+            ..Default::default()
         };
         let out = bundle
             .transcribe(&client, &samples, 16_000, &opts)

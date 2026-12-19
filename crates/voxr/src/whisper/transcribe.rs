@@ -34,14 +34,20 @@ const TIME_PRECISION_SECS: f32 = 0.02;
 /// every input to exactly this, so longer audio is data loss, not a long decode.
 const WHISPER_WINDOW_SECS: usize = 30;
 
-/// What a transcription run can vary. [`Default`] detects the language and
-/// uses the checkpoint's own token budget.
+/// What a transcription run can vary. [`Default`] detects the language across
+/// all supported languages and uses the checkpoint's own token budget.
 #[derive(Debug, Clone, Default)]
 pub struct TranscribeOptions<'a> {
-    /// BCP-47-ish code, e.g. `Some("ms")`. `None` runs
-    /// [`WhisperBundle::detect_language`] on a multilingual checkpoint and
-    /// skips the token on an english-only one.
+    /// Force a single BCP-47 language code (takes precedence over `allowed_languages`).
     pub language: Option<&'a str>,
+    /// Restrict automatic language detection to this ranked list of BCP-47 codes
+    /// (index 0 = primary). Ignored on English-only checkpoints or when `language` is `Some`.
+    /// If len == 1, pins directly to that language without running detection.
+    pub allowed_languages: Option<&'a [&'a str]>,
+    /// Additive logit bias for `allowed_languages[0]` (primary language) during constrained
+    /// detection so accented primary speech is not flipped to a secondary language on a close
+    /// tie. Default: `0.0` (e.g. callers can pass `0.75`–`1.25` to prefer #1 on ambiguous audio).
+    pub primary_language_bias: f32,
     /// Translate to English instead of transcribing in the source language.
     pub translate: bool,
     /// Overrides the checkpoint's own `max_new_tokens` when set. Use it to bound
@@ -142,11 +148,7 @@ impl<R: Runtime<DType = DType>> WhisperBundle<R> {
         // the argmax stream, and the transcript that follows is byte noise. An
         // english-only decoder was trained with no language slot at all, so a
         // code passed for it is dropped rather than inserted.
-        let language = match (self.variant, opts.language) {
-            (WhisperVariant::EnglishOnly, _) => None,
-            (_, Some(code)) => Some(self.resolve_language(code)?),
-            (_, None) => Some(self.detect_language(client, &encoded)?),
-        };
+        let language = self.resolve_language_choice(client, &encoded, opts)?;
 
         let prompt = self.sot_prompt(language, opts.translate);
         let mut gen_opts = self.generate_options();
@@ -247,11 +249,7 @@ impl<R: Runtime<DType = DType>> WhisperBundle<R> {
         let mel_t = Tensor::<R>::from_slice(&mel, &shape, client.device())?;
         let encoded = self.model.encode(client, &mel_t)?;
 
-        let language = match (self.variant, opts.language) {
-            (WhisperVariant::EnglishOnly, _) => None,
-            (_, Some(code)) => Some(self.resolve_language(code)?),
-            (_, None) => Some(self.detect_language(client, &encoded)?),
-        };
+        let language = self.resolve_language_choice(client, &encoded, opts)?;
 
         let prompt = self.sot_prompt(language, opts.translate);
         let mut gen_opts = self.generate_options();
@@ -357,6 +355,86 @@ impl<R: Runtime<DType = DType>> WhisperBundle<R> {
         })
     }
 
+    /// Resolve the decode language according to `opts` and `self.variant`.
+    ///
+    /// Order: English-only -> `None`; explicit `language`; single-entry
+    /// `allowed_languages` (skips detection); ranked multi-entry
+    /// `allowed_languages` with `primary_language_bias`; full unconstrained
+    /// detection across all checkpoint languages.
+    fn resolve_language_choice<C>(
+        &self,
+        client: &C,
+        encoded: &Tensor<R>,
+        opts: &TranscribeOptions<'_>,
+    ) -> Result<Option<&'static str>>
+    where
+        C: WhisperClient<R>,
+        R::Client: WhisperClient<R>,
+    {
+        if self.variant == WhisperVariant::EnglishOnly {
+            return Ok(None);
+        }
+        if let Some(code) = opts.language {
+            return Ok(Some(self.resolve_language(code)?));
+        }
+        let Some(allowed) = opts.allowed_languages else {
+            return Ok(Some(self.detect_language(client, encoded)?));
+        };
+        match allowed {
+            [] => Ok(Some(self.detect_language(client, encoded)?)),
+            [single] => Ok(Some(self.resolve_language(single)?)),
+            list => {
+                if !opts.primary_language_bias.is_finite() {
+                    return Err(Error::InvalidArgument {
+                        arg: "primary_language_bias",
+                        reason: format!(
+                            "primary_language_bias must be finite, got {}",
+                            opts.primary_language_bias
+                        ),
+                    });
+                }
+                let mut candidate_ids = Vec::with_capacity(list.len());
+                for &code in list {
+                    let id = self.variant.language_token_id(code).ok_or_else(|| {
+                        Error::InvalidArgument {
+                            arg: "allowed_languages",
+                            reason: format!("{code:?} is not a language {:?} knows", self.variant),
+                        }
+                    })?;
+                    if !candidate_ids.contains(&id) {
+                        candidate_ids.push(id);
+                    }
+                }
+                if candidate_ids.len() == 1 {
+                    let id = candidate_ids[0];
+                    let lang = self.language_code(id).ok_or_else(|| Error::ModelError {
+                        reason: format!("language token {id} is outside the language block"),
+                    })?;
+                    return Ok(Some(lang));
+                }
+                let scored = self.model.detect_language_logits(
+                    client,
+                    encoded,
+                    self.variant.sot_token_id(),
+                    &candidate_ids,
+                )?;
+                let picked =
+                    pick_ranked_language(&scored, opts.primary_language_bias).ok_or_else(|| {
+                        Error::ModelError {
+                            reason: "constrained language detection returned no candidates".into(),
+                        }
+                    })?;
+                self.language_code(picked)
+                    .map(Some)
+                    .ok_or_else(|| Error::ModelError {
+                        reason: format!(
+                            "language detection picked id {picked}, outside the language block"
+                        ),
+                    })
+            }
+        }
+    }
+
     /// Map a caller's language code onto the variant's own spelling, or error
     /// naming the code so a typo is not silently decoded language-free.
     fn resolve_language(&self, code: &str) -> Result<&'static str> {
@@ -408,5 +486,47 @@ impl<R: Runtime<DType = DType>> WhisperBundle<R> {
             out.push(self.transcribe(client, &samples[seg.start..seg.end], sample_rate, opts)?);
         }
         Ok(out)
+    }
+}
+
+/// Choose the highest-scoring `(token_id, logit)` pair after adding
+/// `primary_bias` to the first entry. Ties keep the earlier (higher-ranked)
+/// candidate and non-finite scores never displace finite ones.
+fn pick_ranked_language(scored: &[(u32, f32)], primary_bias: f32) -> Option<u32> {
+    let mut best: Option<(u32, f32)> = None;
+    for (idx, &(id, logit)) in scored.iter().enumerate() {
+        let adjusted = if idx == 0 {
+            logit + primary_bias
+        } else {
+            logit
+        };
+        if !adjusted.is_finite() {
+            continue;
+        }
+        match best {
+            None => best = Some((id, adjusted)),
+            Some((_, best_score)) if adjusted > best_score => best = Some((id, adjusted)),
+            Some(_) => {}
+        }
+    }
+    best.map(|(id, _)| id)
+        .or_else(|| scored.first().map(|&(id, _)| id))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::pick_ranked_language;
+
+    #[test]
+    fn primary_language_bias_breaks_close_ties_and_ignores_nan() {
+        let scored = [(50259u32, 1.0f32), (50282u32, 1.5f32)];
+        assert_eq!(pick_ranked_language(&scored, 0.0), Some(50282));
+        assert_eq!(pick_ranked_language(&scored, 0.75), Some(50259));
+
+        let tied = [(50259u32, 2.0f32), (50282u32, 2.0f32)];
+        assert_eq!(pick_ranked_language(&tied, 0.0), Some(50259));
+
+        let with_nan = [(50259u32, f32::NAN), (50282u32, -1.0f32)];
+        assert_eq!(pick_ranked_language(&with_nan, 1.0), Some(50282));
     }
 }

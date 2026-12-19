@@ -133,6 +133,7 @@ where
             language: Some(language.unwrap_or(DEFAULT_LANGUAGE)),
             translate: false,
             max_new_tokens: None,
+            ..Default::default()
         };
         let (_, words) = self
             .bundle
