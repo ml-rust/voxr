@@ -194,6 +194,7 @@ jobs:
           cargo check -p voxr-codec --no-default-features --lib --features g711,g722,g729,cng,rtp-framing,resample-stream
           cargo check -p voxr-codec --no-default-features --lib --features g729
           cargo check -p voxr-codec --no-default-features --lib --features amr-nb
+          cargo check -p voxr-codec --no-default-features --lib --features amr-wb
           cargo check -p voxr-codec --no-default-features --lib --features opus,libm
           cargo check -p voxr-codec --lib --features "$CODEC_DOCS_FEATURES"
 
