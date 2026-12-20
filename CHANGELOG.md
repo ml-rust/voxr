@@ -6,6 +6,8 @@ Each release must have a non-empty section here before it can be tagged — `.gi
 
 ## [Unreleased]
 
+## [0.13.0] - 2026-12-20
+
 ### Breaking
 
 - Transcription options add fields for language restriction and primary-language bias, so struct literals must include default fill syntax.
@@ -21,6 +23,7 @@ Each release must have a non-empty section here before it can be tagged — `.gi
 
 ### Changed
 
+- Both crates require boostr 0.15.
 - Turn completion directory loading with an explicit compute data type rejects quantized files with an error pointing to the dedicated loaders.
 
 ## [0.12.0] - 2026-12-18

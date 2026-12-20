@@ -1,6 +1,6 @@
 [package]
 name = "voxr"
-version = "0.12.0"
+version = "0.13.0"
 edition = "2024"
 rust-version = "1.95"
 description = "Audio and speech library for Rust: text-to-speech, speech-to-text, voice activity detection, audio decode and DSP, on boostr models with no ffmpeg or Python"
@@ -28,7 +28,7 @@ name = "voxr"
 bench = false
 
 [dependencies]
-boostr = { version = "0.14", default-features = false, features = ["cpu", "audio"] }
+boostr = { version = "0.15", default-features = false, features = ["cpu", "audio"] }
 # The denoiser runs its STFT through numr's CPU client.
 numr = "1.0"
 thiserror = "2"
