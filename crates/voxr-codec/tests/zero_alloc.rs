@@ -4,6 +4,7 @@ use std::cell::Cell;
 use voxr_codec::cng::{CnPayload, CngAnalyzer, CngGenerator, MAX_CN_ORDER};
 use voxr_codec::g711::{G711Config, PcmaDecoder, PcmaEncoder, PcmuDecoder, PcmuEncoder};
 use voxr_codec::g722::{G722Config, G722Decoder, G722Encoder, G722Mode};
+use voxr_codec::g729::{G729Config, G729Decoder, G729Encoder};
 use voxr_codec::opus::{OpusApplication, OpusConfig, OpusDecoder, OpusEncoder};
 use voxr_codec::resample::{ResampleQuality, StreamingResampler};
 use voxr_codec::{PacketDecoder, PacketEncoder};
@@ -193,5 +194,40 @@ fn opus_zero_alloc_steady_state() {
     assert_eq!(
         allocs, 0,
         "expected 0 allocations for Opus steady state, got {allocs}"
+    );
+}
+
+#[test]
+fn g729_zero_alloc_steady_state() {
+    let cfg = G729Config { annexb: true };
+    let mut enc = G729Encoder::new(cfg);
+    let mut dec = G729Decoder::new(cfg);
+    let mut pcm = [0_i16; 80];
+    for (i, s) in pcm.iter_mut().enumerate() {
+        *s = ((i as f32 * 0.345).sin() * 12_000.0) as i16;
+    }
+    let silence = [0_i16; 80];
+    let mut pkt = [0u8; 10];
+    let mut out = [0_i16; 80];
+
+    let allocs = count_allocs(|| {
+        for i in 0..200 {
+            let src = if (80..140).contains(&i) {
+                &silence
+            } else {
+                &pcm
+            };
+            let e = enc.encode_i16(src, &mut pkt).unwrap();
+            let slice = &pkt[..e.bytes_written];
+            if i % 15 == 0 {
+                let _ = dec.decode_lost_i16(80, &mut out).unwrap();
+            } else {
+                let _ = dec.decode_i16(slice, &mut out).unwrap();
+            }
+        }
+    });
+    assert_eq!(
+        allocs, 0,
+        "expected 0 allocations for G.729 steady state, got {allocs}"
     );
 }

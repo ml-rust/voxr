@@ -70,7 +70,6 @@ pub const INTER_3L: [i16; 61] = [
 ];
 
 /// Short pitch interpolation filter (13 taps, 3x upsampling, Q15).
-#[allow(dead_code)]
 pub const INTER_3: [i16; 13] = [
     29443, 23968, 11424, 0, -4687, -3209, 0, 1464, 944, 0, -345, -212, 0,
 ];
@@ -81,10 +80,8 @@ pub const A100: [i16; 3] = [4096, 7737, -3665];
 pub const B100: [i16; 3] = [3875, -7749, 3875];
 
 /// 140 Hz 2nd-order Butterworth high-pass filter feedback coefficients (Q12, `[a0, -a1, -a2]`).
-#[allow(dead_code)]
 pub const A140: [i16; 3] = [4096, 7556, -3506];
 /// 140 Hz 2nd-order Butterworth high-pass filter feedforward coefficients (Q12).
-#[allow(dead_code)]
 pub const B140: [i16; 3] = [3790, -7579, 3790];
 
 /// 4th-order moving-average energy predictor coefficients in Q14 (`[0.68, 0.58, 0.34, 0.19]`).
@@ -115,7 +112,6 @@ pub const FG_SUM: [[i16; M]; MODE] = [
 ];
 
 /// Reciprocal `(1.0 - sum(FG))^-1` per mode and index in Q12 (ITU-T G.729 §3.2.4).
-#[allow(dead_code)]
 pub const FG_SUM_INV: [[i16; M]; MODE] = [
     [
         17210, 15888, 16357, 16183, 16516, 15833, 15888, 15421, 14840, 15597,
@@ -156,12 +152,10 @@ pub const GBK2: [[i16; 2]; 16] = [
 ];
 
 /// Stage-1 gain index mapping table (identity because `GBK1` is in bitstream order).
-#[allow(dead_code)]
 pub const MAP1: [u8; 8] = [0, 1, 2, 3, 4, 5, 6, 7];
 /// Stage-1 inverse gain index mapping table.
 pub const IMAP1: [u8; 8] = [0, 1, 2, 3, 4, 5, 6, 7];
 /// Stage-2 gain index mapping table (identity because `GBK2` is in bitstream order).
-#[allow(dead_code)]
 pub const MAP2: [u8; 16] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15];
 /// Stage-2 inverse gain index mapping table.
 pub const IMAP2: [u8; 16] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15];
