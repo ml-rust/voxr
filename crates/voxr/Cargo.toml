@@ -203,6 +203,7 @@ features = [
   "wgpu",
   "f16",
   "codec",
+  "codec-voip",
 ]
 
 # Fixture-gated integration tests that need a model gate. Without these

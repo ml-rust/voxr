@@ -21,6 +21,7 @@ case "$crate" in
         feature_sets=(
             ""
             "codec"
+            "codec-voip"
             "decode"
             "spacy-tokenizer"
             "misaki"
@@ -40,11 +41,13 @@ case "$crate" in
             ""
             "g711"
             "g722"
+            "opus,libm"
             "cng"
             "rtp-framing"
             "resample-stream"
             "g711,g722,cng,rtp-framing,resample-stream"
-            "std,g711,g722,cng,rtp-framing,resample-stream"
+            "g711,g722,opus,libm,cng,rtp-framing,resample-stream"
+            "std,g711,g722,opus,cng,rtp-framing,resample-stream"
             "std,all-p0,g729,amr-nb,amr-wb"
         )
         ;;
