@@ -14,6 +14,8 @@ mod error;
 pub mod g711;
 #[cfg(feature = "g722")]
 pub mod g722;
+#[cfg(feature = "opus")]
+pub mod opus;
 #[cfg(feature = "resample-stream")]
 pub mod resample;
 #[cfg(feature = "rtp-framing")]
@@ -22,5 +24,10 @@ mod sample;
 mod traits;
 
 pub use error::Error;
+#[cfg(feature = "opus")]
+pub use opus::{
+    OpusApplication, OpusBandwidth, OpusConfig, OpusDecoder, OpusEncoder, OpusMode, OpusSignal,
+    OpusToc, opus_packet_has_lbrr,
+};
 pub use sample::{f32_slice_to_i16, f32_to_i16, i16_slice_to_f32, i16_to_f32};
 pub use traits::{CodecId, CodecInfo, DecodeOutput, EncodeOutput, PacketDecoder, PacketEncoder};

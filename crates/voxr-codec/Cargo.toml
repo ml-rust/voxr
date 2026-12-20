@@ -11,13 +11,16 @@ keywords = ["audio", "codec", "voip", "sip", "resample"]
 categories = ["multimedia::audio", "multimedia::encoding", "no-std"]
 exclude = ["tests/", "scripts/"]
 
+[dependencies]
+opus-rs = { version = "0.1.42", default-features = false, optional = true }
+
 [features]
 default = ["std"]
-std = []
-libm = []
+std = ["opus-rs?/std", "opus-rs?/heap"]
+libm = ["opus-rs?/libm"]
 g711 = []
 g722 = []
-opus = []
+opus = ["dep:opus-rs"]
 cng = []
 resample-stream = []
 rtp-framing = []
@@ -28,7 +31,7 @@ simd = []
 all-p0 = ["g711", "g722", "opus", "cng", "resample-stream", "rtp-framing"]
 
 [package.metadata.docs.rs]
-features = ["std", "g711", "g722", "cng", "rtp-framing", "resample-stream"]
+features = ["std", "g711", "g722", "opus", "cng", "rtp-framing", "resample-stream"]
 
 [[test]]
 name = "g711_conformance"
@@ -47,5 +50,9 @@ name = "resample_stream"
 required-features = ["resample-stream"]
 
 [[test]]
+name = "opus_conformance"
+required-features = ["opus"]
+
+[[test]]
 name = "zero_alloc"
-required-features = ["resample-stream", "g711", "g722", "cng"]
+required-features = ["resample-stream", "g711", "g722", "opus", "cng"]

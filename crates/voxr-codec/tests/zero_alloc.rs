@@ -4,6 +4,7 @@ use std::cell::Cell;
 use voxr_codec::cng::{CnPayload, CngAnalyzer, CngGenerator, MAX_CN_ORDER};
 use voxr_codec::g711::{G711Config, PcmaDecoder, PcmaEncoder, PcmuDecoder, PcmuEncoder};
 use voxr_codec::g722::{G722Config, G722Decoder, G722Encoder, G722Mode};
+use voxr_codec::opus::{OpusApplication, OpusConfig, OpusDecoder, OpusEncoder};
 use voxr_codec::resample::{ResampleQuality, StreamingResampler};
 use voxr_codec::{PacketDecoder, PacketEncoder};
 
@@ -147,4 +148,50 @@ fn g722_zero_alloc_steady_state() {
             "expected 0 allocations for G.722 {mode:?} steady state, got {allocs}"
         );
     }
+}
+
+#[test]
+fn opus_zero_alloc_steady_state() {
+    let cfg = OpusConfig {
+        sample_rate_hz: 16_000,
+        channels: 1,
+        application: OpusApplication::Voip,
+        bitrate_bps: 24_000,
+        use_inband_fec: true,
+        packet_loss_perc: 10,
+        max_decode_frame_ms: 20,
+        ..OpusConfig::default()
+    };
+    let mut enc = OpusEncoder::new(cfg).unwrap();
+    let mut dec = OpusDecoder::new(cfg).unwrap();
+    let pcm_i16 = [1024_i16; 320];
+    let pcm_f32 = [0.05_f32; 320];
+    let mut pkt = [0u8; 1276];
+    let mut out_i16 = [0_i16; 320];
+    let mut out_f32 = [0.0_f32; 320];
+
+    let allocs = count_allocs(|| {
+        for i in 0..200 {
+            let e = if i % 2 == 0 {
+                enc.encode_i16(&pcm_i16, &mut pkt).unwrap()
+            } else {
+                enc.encode_f32(&pcm_f32, &mut pkt).unwrap()
+            };
+            let slice = &pkt[..e.bytes_written];
+            if i % 10 == 0 {
+                let _ = dec.decode_lost_i16(320, &mut out_i16).unwrap();
+            } else if i % 10 == 5 {
+                let _ = dec.decode_fec_i16(slice, 320, &mut out_i16).unwrap();
+                let _ = dec.decode_i16(slice, &mut out_i16).unwrap();
+            } else if i % 2 == 0 {
+                let _ = dec.decode_i16(slice, &mut out_i16).unwrap();
+            } else {
+                let _ = dec.decode_f32(slice, &mut out_f32).unwrap();
+            }
+        }
+    });
+    assert_eq!(
+        allocs, 0,
+        "expected 0 allocations for Opus steady state, got {allocs}"
+    );
 }
