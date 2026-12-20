@@ -36,7 +36,7 @@ impl DtmfEvent {
     /// Rejects any slice whose length is not exactly 4 bytes.
     pub fn parse_slice(bytes: &[u8]) -> Result<Self, Error> {
         let fixed: &[u8; 4] = bytes.try_into().map_err(|_| Error::InvalidPacket {
-            codec: CodecId::Pcmu,
+            codec: CodecId::TelephoneEvent,
             reason: "RFC 4733 DTMF payload must be exactly 4 bytes",
         })?;
         Ok(Self::parse(fixed))

@@ -44,13 +44,13 @@ impl CnPayload {
     pub fn parse(bytes: &[u8]) -> Result<Self, Error> {
         if bytes.is_empty() {
             return Err(Error::InvalidPacket {
-                codec: CodecId::Pcmu,
+                codec: CodecId::Cn,
                 reason: "RFC 3389 CN payload is empty",
             });
         }
         if bytes.len() > MAX_CN_BYTES {
             return Err(Error::InvalidPacket {
-                codec: CodecId::Pcmu,
+                codec: CodecId::Cn,
                 reason: "RFC 3389 CN payload exceeds 13 bytes",
             });
         }

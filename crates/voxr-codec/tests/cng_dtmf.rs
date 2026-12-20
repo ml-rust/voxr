@@ -1,6 +1,6 @@
-use voxr_codec::Error;
 use voxr_codec::cng::{CnPayload, CngAnalyzer, CngGenerator, MAX_CN_ORDER};
 use voxr_codec::rtp::DtmfEvent;
+use voxr_codec::{CodecId, Error};
 
 #[test]
 fn cn_payload_parse_encode_roundtrip_and_limits() {
@@ -22,11 +22,17 @@ fn cn_payload_parse_encode_roundtrip_and_limits() {
 
     assert!(matches!(
         CnPayload::parse(&[]),
-        Err(Error::InvalidPacket { .. })
+        Err(Error::InvalidPacket {
+            codec: CodecId::Cn,
+            ..
+        })
     ));
     assert!(matches!(
         CnPayload::parse(&[0u8; 14]),
-        Err(Error::InvalidPacket { .. })
+        Err(Error::InvalidPacket {
+            codec: CodecId::Cn,
+            ..
+        })
     ));
 
     let bad_level = CnPayload {
@@ -162,11 +168,17 @@ fn dtmf_event_bit_layout_and_validation() {
 
     assert!(matches!(
         DtmfEvent::parse_slice(&[0u8; 3]),
-        Err(Error::InvalidPacket { .. })
+        Err(Error::InvalidPacket {
+            codec: CodecId::TelephoneEvent,
+            ..
+        })
     ));
     assert!(matches!(
         DtmfEvent::parse_slice(&[0u8; 5]),
-        Err(Error::InvalidPacket { .. })
+        Err(Error::InvalidPacket {
+            codec: CodecId::TelephoneEvent,
+            ..
+        })
     ));
 
     let bad = DtmfEvent {

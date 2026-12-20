@@ -21,6 +21,10 @@ pub enum CodecId {
     AmrNb,
     /// 3GPP AMR-WB / G.722.2 (dynamic PT, 16 kHz).
     AmrWb,
+    /// RFC 3389 comfort noise (`CN`, static RTP PT 13).
+    Cn,
+    /// RFC 4733 DTMF telephone-event (dynamic PT).
+    TelephoneEvent,
 }
 
 impl fmt::Display for CodecId {
@@ -33,6 +37,8 @@ impl fmt::Display for CodecId {
             Self::G729 => "G.729",
             Self::AmrNb => "AMR-NB",
             Self::AmrWb => "AMR-WB",
+            Self::Cn => "CN",
+            Self::TelephoneEvent => "telephone-event",
         };
         f.write_str(name)
     }
