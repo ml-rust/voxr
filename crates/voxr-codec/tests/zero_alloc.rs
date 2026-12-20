@@ -3,6 +3,7 @@ use std::cell::Cell;
 
 use voxr_codec::cng::{CnPayload, CngAnalyzer, CngGenerator, MAX_CN_ORDER};
 use voxr_codec::g711::{G711Config, PcmaDecoder, PcmaEncoder, PcmuDecoder, PcmuEncoder};
+use voxr_codec::g722::{G722Config, G722Decoder, G722Encoder, G722Mode};
 use voxr_codec::resample::{ResampleQuality, StreamingResampler};
 use voxr_codec::{PacketDecoder, PacketEncoder};
 
@@ -113,4 +114,37 @@ fn g711_and_cng_zero_alloc_steady_state() {
         allocs, 0,
         "expected 0 allocations for G.711 + CNG steady state, got {allocs}"
     );
+}
+
+#[test]
+fn g722_zero_alloc_steady_state() {
+    let modes = [
+        G722Mode::Mode1_64kbps,
+        G722Mode::Mode2_56kbps,
+        G722Mode::Mode3_48kbps,
+    ];
+    let pcm = [1024_i16; 320];
+    let mut pkt = [0u8; 160];
+    let mut out = [0_i16; 320];
+
+    for mode in modes {
+        let cfg = G722Config { mode, plc: true };
+        let mut enc = G722Encoder::new(cfg);
+        let mut dec = G722Decoder::new(cfg);
+
+        let allocs = count_allocs(|| {
+            for i in 0..5_000 {
+                let _ = enc.encode_i16(&pcm, &mut pkt).unwrap();
+                if i % 10 == 0 {
+                    let _ = dec.decode_lost_i16(320, &mut out).unwrap();
+                } else {
+                    let _ = dec.decode_i16(&pkt, &mut out).unwrap();
+                }
+            }
+        });
+        assert_eq!(
+            allocs, 0,
+            "expected 0 allocations for G.722 {mode:?} steady state, got {allocs}"
+        );
+    }
 }

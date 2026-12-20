@@ -28,11 +28,15 @@ simd = []
 all-p0 = ["g711", "g722", "opus", "cng", "resample-stream", "rtp-framing"]
 
 [package.metadata.docs.rs]
-features = ["std", "g711", "cng", "rtp-framing", "resample-stream"]
+features = ["std", "g711", "g722", "cng", "rtp-framing", "resample-stream"]
 
 [[test]]
 name = "g711_conformance"
 required-features = ["g711"]
+
+[[test]]
+name = "g722_conformance"
+required-features = ["g722"]
 
 [[test]]
 name = "cng_dtmf"
@@ -44,4 +48,4 @@ required-features = ["resample-stream"]
 
 [[test]]
 name = "zero_alloc"
-required-features = ["resample-stream", "g711", "cng"]
+required-features = ["resample-stream", "g711", "g722", "cng"]

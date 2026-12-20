@@ -12,6 +12,8 @@ pub mod cng;
 mod error;
 #[cfg(feature = "g711")]
 pub mod g711;
+#[cfg(feature = "g722")]
+pub mod g722;
 #[cfg(feature = "resample-stream")]
 pub mod resample;
 #[cfg(feature = "rtp-framing")]
