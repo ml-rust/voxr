@@ -214,6 +214,10 @@ name = "decode_ffmpeg_parity"
 required-features = ["decode"]
 
 [[test]]
+name = "flac_encode"
+required-features = ["decode"]
+
+[[test]]
 name = "opus_encode"
 required-features = ["codec-opus", "decode"]
 

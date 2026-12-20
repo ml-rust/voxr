@@ -26,6 +26,7 @@ pub mod enhance;
 pub mod error;
 pub mod eval;
 pub mod ffmpeg;
+pub mod flac;
 pub mod g2p;
 pub mod lang;
 pub mod metrics;
@@ -81,6 +82,10 @@ pub use eval::{
     canonicalize, character_error_rate, grand_total, normalize, total, word_error_rate,
 };
 pub use ffmpeg::{ffmpeg_program, ffprobe_program};
+pub use flac::{
+    encode_flac_pcm16, encode_flac_pcm16_multichannel, encode_flac_pcm16_values,
+    encode_flac_pcm16_values_multichannel,
+};
 pub use lang::{Lang, LangTag};
 #[cfg(feature = "moonshine")]
 pub use moonshine::{MoonshineBundle, MoonshineClient, MoonshineStream};
