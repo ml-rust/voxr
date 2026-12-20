@@ -34,8 +34,7 @@ case "$crate" in
             "clap"
             "neucodec"
             "corpus"
-<<<<<<< HEAD
-            "decode,misaki,spacy-tokenizer,spacy-tagger,tts,kokoro,voxcpm,whisper,vits,vad,clap,neucodec,corpus,f16,codec,codec-voip,codec-g729,codec-amr-nb,codec-amr-wb,mux-opus"
+            "decode,realtime,misaki,spacy-tokenizer,spacy-tagger,tts,kokoro,voxcpm,whisper,vits,vad,clap,neucodec,corpus,f16,codec,codec-voip,codec-g729,codec-amr-nb,codec-amr-wb,mux-opus"
         )
         ;;
     voxr-codec)
@@ -55,9 +54,6 @@ case "$crate" in
             "g711,g722,g729,opus,libm,cng,rtp-framing,resample-stream"
             "std,g711,g722,g729,opus,cng,rtp-framing,resample-stream"
             "std,all-p0,g729,amr-nb,amr-wb"
-=======
-            "decode,realtime,misaki,spacy-tokenizer,spacy-tagger,tts,kokoro,voxcpm,whisper,vits,vad,clap,neucodec,corpus,f16"
->>>>>>> origin/main
         )
         ;;
     voxr-narrate)

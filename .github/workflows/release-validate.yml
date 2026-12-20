@@ -50,16 +50,18 @@ jobs:
           TAG_VERSION="${TAG#v}"
 
           METADATA=$(cargo metadata --no-deps --format-version=1)
+          CODEC_VERSION=$(jq -r '.packages[] | select(.name == "voxr-codec") | .version' <<< "$METADATA")
           VOXR_VERSION=$(jq -r '.packages[] | select(.name == "voxr") | .version' <<< "$METADATA")
           NARRATE_VERSION=$(jq -r '.packages[] | select(.name == "voxr-narrate") | .version' <<< "$METADATA")
 
           echo "Tag version:          $TAG_VERSION"
+          echo "voxr-codec version:   $CODEC_VERSION"
           echo "voxr version:         $VOXR_VERSION"
           echo "voxr-narrate version: $NARRATE_VERSION"
 
-          # The two crates release together, at one version.
-          if [[ "$VOXR_VERSION" != "$NARRATE_VERSION" ]]; then
-            echo "::error::voxr '$VOXR_VERSION' and voxr-narrate '$NARRATE_VERSION' differ"
+          # All three crates release together, at one version.
+          if [[ "$CODEC_VERSION" != "$VOXR_VERSION" || "$VOXR_VERSION" != "$NARRATE_VERSION" ]]; then
+            echo "::error::voxr-codec '$CODEC_VERSION', voxr '$VOXR_VERSION', and voxr-narrate '$NARRATE_VERSION' differ"
             exit 1
           fi
           CARGO_BASE=$(echo "$VOXR_VERSION" | grep -oP '^\d+\.\d+\.\d+')

@@ -72,8 +72,8 @@ jobs:
         run: bash scripts/ci/stamp_version.sh "${{ needs.validate-version.outputs.version }}"
 
       # Each crate is skipped when its version is already indexed, so a run
-      # that failed between the two publishes resumes at voxr-narrate.
-      - name: Publish voxr, then voxr-narrate
+      # that failed between publishes resumes at the next crate.
+      - name: Publish voxr-codec, voxr, then voxr-narrate
         env:
           CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
         run: |
@@ -88,15 +88,39 @@ jobs:
           }
 
           # The sparse index, not the API, is what `cargo publish` resolves
-          # voxr-narrate's `voxr` requirement against. The API can list a
-          # version before the index serves it.
+          # downstream requirements against. The API can list a version before
+          # the index serves it.
           in_index() {
-            curl -sf "https://index.crates.io/vo/xr/voxr" \
-              | jq -e --arg v "$1" 'select(.vers == $v)' > /dev/null
+            curl -sf "https://index.crates.io/$1" \
+              | jq -e --arg v "$2" 'select(.vers == $v)' > /dev/null
+          }
+
+          wait_for_index() {
+            local crate="$1"
+            local path="$2"
+            echo "Waiting for $crate@$VERSION in the crates.io index..."
+            for attempt in $(seq 1 60); do
+              if in_index "$path" "$VERSION"; then
+                echo "$crate@$VERSION is in the index"
+                return 0
+              fi
+              sleep 10
+            done
+            echo "::error::$crate@$VERSION did not reach the index; re-run this stage"
+            exit 1
           }
 
           # --allow-dirty: stamp_version.sh may have edited the manifests for a
           # prerelease tag. The verifying publish still runs.
+          if is_published voxr-codec "$VERSION"; then
+            echo "voxr-codec@$VERSION already published — skipping"
+          else
+            echo "Publishing voxr-codec@$VERSION..."
+            cargo publish -p voxr-codec --allow-dirty
+          fi
+
+          wait_for_index voxr-codec "vo/xr/voxr-codec"
+
           if is_published voxr "$VERSION"; then
             echo "voxr@$VERSION already published — skipping"
           else
@@ -104,18 +128,7 @@ jobs:
             cargo publish -p voxr --allow-dirty
           fi
 
-          echo "Waiting for voxr@$VERSION in the crates.io index..."
-          for attempt in $(seq 1 60); do
-            if in_index "$VERSION"; then
-              echo "voxr@$VERSION is in the index"
-              break
-            fi
-            if [[ "$attempt" == 60 ]]; then
-              echo "::error::voxr@$VERSION did not reach the index; re-run this stage"
-              exit 1
-            fi
-            sleep 10
-          done
+          wait_for_index voxr "vo/xr/voxr"
 
           if is_published voxr-narrate "$VERSION"; then
             echo "voxr-narrate@$VERSION already published — skipping"
