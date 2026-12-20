@@ -107,6 +107,8 @@ default = []
 
 # Compressed containers beyond RIFF/WAVE.
 decode = ["dep:symphonia", "dep:opus-rs", "dep:containr"]
+# Lock-free, zero-unsafe real-time audio ring buffer, clock, and mixer.
+realtime = []
 # misaki English G2P from raw text or pre-tagged tokens, with the US and GB
 # lexicons embedded. No system dependencies. Implies `spacy-tagger` (and so
 # `spacy-tokenizer`), the tokenizer and tagger misaki's pipeline reads its
@@ -173,6 +175,7 @@ f16 = ["boostr/f16"]
 # builds on the CPU backend alone.
 features = [
   "decode",
+  "realtime",
   "misaki",
   "spacy-tokenizer",
   "spacy-tagger",

@@ -48,6 +48,8 @@ pub mod decode;
 pub mod kokoro;
 #[cfg(feature = "moonshine")]
 pub mod moonshine;
+#[cfg(feature = "realtime")]
+pub mod realtime;
 #[cfg(feature = "tts")]
 pub mod tts;
 #[cfg(feature = "smart-turn")]
@@ -69,8 +71,8 @@ pub use corpus::{
 };
 #[cfg(feature = "decode")]
 pub use decode::{
-    decode_audio, decode_audio_file_mono_at, decode_audio_like_ffmpeg, decode_audio_mono_at,
-    extension_hint,
+    AudioPacketCodec, AudioPacketConfig, AudioPacketDecoder, DecodedAudioPacket, decode_audio,
+    decode_audio_file_mono_at, decode_audio_like_ffmpeg, decode_audio_mono_at, extension_hint,
 };
 pub use eval::{
     ErrorRate, align, by_group, canonical_character_error_rate, canonical_word_error_rate,
@@ -82,11 +84,16 @@ pub use lang::{Lang, LangTag};
 pub use moonshine::{MoonshineBundle, MoonshineClient, MoonshineStream};
 pub use pitch::{PitchOptions, PitchTrack, estimate_pitch};
 pub use quality::{TakeQuality, measure_quality};
+#[cfg(feature = "realtime")]
+pub use realtime::{
+    AudioHardwareClock, AudioMixer, AudioRingConsumer, AudioRingProducer, Q16_ONE, StreamId,
+    audio_ring,
+};
 pub use resample::{
-    DEFAULT_TAPS_PER_PHASE, MAX_FILTER_TAPS, PolySample, ffmpeg_default_layout,
-    ffmpeg_resampled_len, librosa_output_len, resample, resample_interleaved_like_ffmpeg,
-    resample_like_ffmpeg, resample_like_librosa, resample_poly, resample_with_taps,
-    to_mono_at_rate, to_mono_like_ffmpeg,
+    DEFAULT_TAPS_PER_PHASE, MAX_FILTER_TAPS, PolySample, downmix_to_stereo, downmix_to_stereo_into,
+    ffmpeg_default_layout, ffmpeg_resampled_len, librosa_output_len, resample,
+    resample_interleaved_like_ffmpeg, resample_like_ffmpeg, resample_like_librosa, resample_poly,
+    resample_with_taps, to_mono_at_rate, to_mono_like_ffmpeg,
 };
 pub use spectral::{SpectralDistance, multi_resolution_stft_distance, snr_db};
 pub use stretch::{MAX_TEMPO, MIN_TEMPO, PcmSample, atempo, atempo_interleaved, atempo_pcm16};

@@ -35,7 +35,7 @@ use super::trims::Trims;
 use crate::wav::decode::WavData;
 
 /// symphonia's codecs, with Opus.
-fn codecs() -> &'static CodecRegistry {
+pub(super) fn codecs() -> &'static CodecRegistry {
     static CODECS: OnceLock<CodecRegistry> = OnceLock::new();
     CODECS.get_or_init(|| {
         let mut registry = CodecRegistry::new();
@@ -47,7 +47,7 @@ fn codecs() -> &'static CodecRegistry {
 
 /// The highest AAC core rate SBR doubles: an HE-AAC stream codes its
 /// low band at half its output rate, at most 24 kHz.
-const SBR_CORE_MAX: u32 = 24_000;
+pub(super) const SBR_CORE_MAX: u32 = 24_000;
 
 /// A refusal of a well-formed file voxr does not decode, from symphonia's
 /// "unsupported" errors and voxr's own checks.
@@ -57,7 +57,7 @@ fn unsupported(reason: String) -> Error {
 
 /// `e` as voxr's error for `what`: [`Error::Unsupported`] when symphonia
 /// does not support the stream, else a bad input.
-fn symphonia_error(what: &str, e: SymphoniaError) -> Error {
+pub(super) fn symphonia_error(what: &str, e: SymphoniaError) -> Error {
     match e {
         SymphoniaError::Unsupported(_) => unsupported(format!("{what}: {e}")),
         e => bad(format!("{what}: {e}")),

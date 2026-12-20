@@ -19,6 +19,7 @@ case "$crate" in
         feature_sets=(
             ""
             "decode"
+            "realtime"
             "spacy-tokenizer"
             "misaki"
             "kokoro"
@@ -28,7 +29,7 @@ case "$crate" in
             "clap"
             "neucodec"
             "corpus"
-            "decode,misaki,spacy-tokenizer,spacy-tagger,tts,kokoro,voxcpm,whisper,vits,vad,clap,neucodec,corpus,f16"
+            "decode,realtime,misaki,spacy-tokenizer,spacy-tagger,tts,kokoro,voxcpm,whisper,vits,vad,clap,neucodec,corpus,f16"
         )
         ;;
     voxr-narrate)

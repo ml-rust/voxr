@@ -7,6 +7,7 @@ mod api;
 mod frames;
 mod layout;
 mod opus;
+mod packet;
 mod stream;
 mod trims;
 
@@ -14,3 +15,4 @@ pub use api::{
     decode_audio, decode_audio_file_mono_at, decode_audio_like_ffmpeg, decode_audio_mono_at,
     extension_hint,
 };
+pub use packet::{AudioPacketCodec, AudioPacketConfig, AudioPacketDecoder, DecodedAudioPacket};
