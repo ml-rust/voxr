@@ -33,7 +33,7 @@ type SndPcmSetParamsFn =
     unsafe extern "C" fn(*mut SndPcm, c_int, c_int, c_uint, c_uint, c_int, c_uint) -> c_int;
 type SndPcmWriteiFn = unsafe extern "C" fn(*mut SndPcm, *const c_void, c_ulong) -> c_long;
 type SndPcmRecoverFn = unsafe extern "C" fn(*mut SndPcm, c_int, c_int) -> c_int;
-type SndPcmDrainFn = unsafe extern "C" fn(*mut SndPcm) -> c_int;
+type SndPcmDropFn = unsafe extern "C" fn(*mut SndPcm) -> c_int;
 type SndPcmCloseFn = unsafe extern "C" fn(*mut SndPcm) -> c_int;
 
 struct AlsaApi {
@@ -41,7 +41,7 @@ struct AlsaApi {
     snd_pcm_set_params: SndPcmSetParamsFn,
     snd_pcm_writei: SndPcmWriteiFn,
     snd_pcm_recover: SndPcmRecoverFn,
-    snd_pcm_drain: SndPcmDrainFn,
+    snd_pcm_drop: SndPcmDropFn,
     snd_pcm_close: SndPcmCloseFn,
     // Keep the loaded shared library last so symbols remain valid until every
     // user (including `AlsaSink::drop`) finishes calling into `libasound`.
@@ -83,11 +83,11 @@ impl AlsaApi {
             .map_err(|err| Error::Unsupported {
                 reason: format!("missing symbol snd_pcm_recover in {ALSA_LIBRARY_NAME}: {err}"),
             })?;
-        // SAFETY: Signature matches `snd_pcm_drain` in `alsa/pcm.h`.
-        let snd_pcm_drain =
-            *unsafe { lib.get::<SndPcmDrainFn>(b"snd_pcm_drain\0") }.map_err(|err| {
+        // SAFETY: Signature matches `snd_pcm_drop` in `alsa/pcm.h`.
+        let snd_pcm_drop =
+            *unsafe { lib.get::<SndPcmDropFn>(b"snd_pcm_drop\0") }.map_err(|err| {
                 Error::Unsupported {
-                    reason: format!("missing symbol snd_pcm_drain in {ALSA_LIBRARY_NAME}: {err}"),
+                    reason: format!("missing symbol snd_pcm_drop in {ALSA_LIBRARY_NAME}: {err}"),
                 }
             })?;
         // SAFETY: Signature matches `snd_pcm_close` in `alsa/pcm.h`.
@@ -103,7 +103,7 @@ impl AlsaApi {
             snd_pcm_set_params,
             snd_pcm_writei,
             snd_pcm_recover,
-            snd_pcm_drain,
+            snd_pcm_drop,
             snd_pcm_close,
             _lib: lib,
         })
@@ -250,6 +250,7 @@ impl AudioOutSink for AlsaSink {
             if rc == 0 {
                 break;
             }
+            recover_retries = 0;
             let wrote = usize::try_from(rc).unwrap_or(remaining_frames);
             frames_written = frames_written.saturating_add(wrote.min(remaining_frames));
         }
@@ -274,9 +275,11 @@ impl Drop for AlsaSink {
     fn drop(&mut self) {
         if !self.pcm.is_null() {
             // SAFETY: `self.pcm` is an open handle owned exclusively by `self`.
-            // Draining and closing before `_lib` drops guarantees valid teardown.
+            // Dropping queued frames instead of draining avoids blocking
+            // teardown indefinitely on a stalled or disconnected device, and
+            // closing before `_lib` drops guarantees valid teardown.
             unsafe {
-                let _ = (self.api.snd_pcm_drain)(self.pcm);
+                let _ = (self.api.snd_pcm_drop)(self.pcm);
                 let _ = (self.api.snd_pcm_close)(self.pcm);
             }
             self.pcm = ptr::null_mut();

@@ -344,10 +344,16 @@ impl AudioPlaybackPump {
                     if !has_pending_chunk {
                         let read = consumer.pop_slice(&mut chunk);
                         last_read = read;
+                        if read == 0 && !clock.is_playing() {
+                            thread::sleep(Duration::from_millis(1));
+                            continue;
+                        }
                         if read < chunk.len() {
                             chunk[read..].fill(0.0);
-                            let missing_frames = (chunk.len() - read).div_ceil(channels) as u64;
-                            underrun_counter.fetch_add(missing_frames, Ordering::Release);
+                            if clock.is_playing() {
+                                let missing_frames = (chunk.len() - read).div_ceil(channels) as u64;
+                                underrun_counter.fetch_add(missing_frames, Ordering::Release);
+                            }
                         }
                         has_pending_chunk = true;
                     }
@@ -521,5 +527,29 @@ mod tests {
             recorded[input_samples.len()..256].iter().all(|&s| s == 0.0),
             "underrun tail must be silence"
         );
+    }
+
+    #[test]
+    fn playback_pump_does_not_spam_silence_or_count_underruns_when_paused() {
+        let config = AudioOutConfig {
+            sample_rate: 48_000,
+            channels: 2,
+            buffer_frames: 64,
+        };
+        let (_tx, rx) = audio_ring(512).expect("create ring");
+        let clock = Arc::new(AudioHardwareClock::new(config.sample_rate).expect("create clock"));
+        let sink = MemoryAudioSink::new(config, 256).expect("create memory sink");
+        let capture = sink.capture();
+
+        let mut pump = AudioPlaybackPump::start(config, rx, Arc::clone(&clock), Box::new(sink))
+            .expect("start pump");
+        thread::sleep(Duration::from_millis(20));
+        pump.stop();
+
+        assert!(pump.last_error().is_none());
+        assert_eq!(pump.written_frames(), 0);
+        assert_eq!(pump.underrun_frames(), 0);
+        assert_eq!(clock.samples_played(), 0);
+        assert_eq!(capture.frames_captured(), 0);
     }
 }
