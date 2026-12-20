@@ -2450,6 +2450,7 @@ dependencies = [
  "containr",
  "flate2",
  "hound",
+ "libloading 0.9.1",
  "numr",
  "opus-rs",
  "regexr",

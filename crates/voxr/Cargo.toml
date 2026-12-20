@@ -93,6 +93,9 @@ regexr = { version = "0.6", optional = true, default-features = false }
 # `vits` and no feature of its own: every such checkpoint needs it, and its
 # rayon, regex and rkyv dependencies already link through boostr and splintr.
 uroman = { version = "0.7", optional = true }
+# Runtime dynamic loading of OS audio libraries (for example libasound.so.2 on
+# Linux) behind `audio-out`, avoiding build-time system dev headers.
+libloading = { version = "0.9", optional = true }
 
 [dev-dependencies]
 tempfile = "3"
@@ -109,6 +112,9 @@ default = []
 decode = ["dep:symphonia", "dep:opus-rs", "dep:containr"]
 # Lock-free, zero-unsafe real-time audio ring buffer, clock, and mixer.
 realtime = []
+# Live OS audio output draining `AudioRingConsumer` and advancing
+# `AudioHardwareClock` via dynamically loaded platform audio libraries.
+audio-out = ["realtime", "dep:libloading"]
 # misaki English G2P from raw text or pre-tagged tokens, with the US and GB
 # lexicons embedded. No system dependencies. Implies `spacy-tagger` (and so
 # `spacy-tokenizer`), the tokenizer and tagger misaki's pipeline reads its
@@ -176,6 +182,7 @@ f16 = ["boostr/f16"]
 features = [
   "decode",
   "realtime",
+  "audio-out",
   "misaki",
   "spacy-tokenizer",
   "spacy-tagger",

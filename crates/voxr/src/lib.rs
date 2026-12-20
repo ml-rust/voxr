@@ -84,10 +84,17 @@ pub use lang::{Lang, LangTag};
 pub use moonshine::{MoonshineBundle, MoonshineClient, MoonshineStream};
 pub use pitch::{PitchOptions, PitchTrack, estimate_pitch};
 pub use quality::{TakeQuality, measure_quality};
+#[cfg(all(feature = "audio-out", target_os = "linux"))]
+pub use realtime::AlsaSink;
 #[cfg(feature = "realtime")]
 pub use realtime::{
     AudioHardwareClock, AudioMixer, AudioRingConsumer, AudioRingProducer, Q16_ONE, StreamId,
     audio_ring,
+};
+#[cfg(feature = "audio-out")]
+pub use realtime::{
+    AudioOutBackendKind, AudioOutConfig, AudioOutProbe, AudioOutSink, AudioPlaybackPump,
+    MemoryAudioCapture, MemoryAudioSink, probe_audio_out_backend,
 };
 pub use resample::{
     DEFAULT_TAPS_PER_PHASE, MAX_FILTER_TAPS, PolySample, downmix_to_stereo, downmix_to_stereo_into,
