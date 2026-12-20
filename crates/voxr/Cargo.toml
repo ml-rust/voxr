@@ -218,6 +218,10 @@ name = "opus_encode"
 required-features = ["codec-opus", "decode"]
 
 [[test]]
+name = "telephony_decode"
+required-features = ["decode", "codec-g722", "codec-g729", "codec-amr-nb", "codec-amr-wb"]
+
+[[test]]
 name = "whisper_integration"
 required-features = ["whisper", "vad"]
 

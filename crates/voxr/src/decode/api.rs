@@ -7,6 +7,7 @@ use symphonia::core::io::MediaSourceStream;
 
 use super::frames::IntScale;
 use super::stream::{bad, decode_stream};
+use super::telephony;
 use super::trims::Trims;
 use crate::error::Result;
 use crate::resample::to_mono_at_rate;
@@ -41,6 +42,9 @@ pub fn decode_audio_like_ffmpeg(bytes: &[u8], hint: Option<&str>) -> Result<WavD
 }
 
 fn decode_bytes(bytes: &[u8], hint: Option<&str>, scale: IntScale) -> Result<WavData> {
+    if let Some(decoded) = telephony::try_decode_telephony(bytes, hint) {
+        return decoded;
+    }
     let trims = Trims::of(&mut Cursor::new(bytes), bytes, hint);
     let mss = MediaSourceStream::new(Box::new(Cursor::new(bytes)), Default::default());
     decode_stream(mss, hint, trims, scale)
@@ -75,8 +79,25 @@ pub fn decode_audio_file_mono_at(path: &Path, target_rate: u32) -> Result<Vec<f3
         .file_name()
         .and_then(|n| n.to_str())
         .and_then(extension_hint);
-    let mut magic = [0u8; 8];
-    let head = std::io::Read::read(&mut file, &mut magic).unwrap_or(0);
+    let mut magic = [0u8; 12];
+    let mut head = 0;
+    while head < magic.len() {
+        match std::io::Read::read(&mut file, &mut magic[head..]) {
+            Ok(0) | Err(_) => break,
+            Ok(n) => head += n,
+        }
+    }
+    if telephony::is_telephony(&magic[..head], hint) {
+        let bytes = std::fs::read(path)
+            .map_err(|e| bad(format!("reading '{}' failed: {e}", path.display())))?;
+        let data = telephony::try_decode_telephony(&bytes, hint).ok_or_else(|| {
+            bad(format!(
+                "'{}' changed before telephony decode",
+                path.display()
+            ))
+        })??;
+        return to_mono_at_rate(&data, target_rate);
+    }
     let trims = Trims::of(&mut file, &magic[..head], hint);
     let mss = MediaSourceStream::new(Box::new(open()?), Default::default());
     let data = decode_stream(mss, hint, trims, IntScale::FullScale)?;

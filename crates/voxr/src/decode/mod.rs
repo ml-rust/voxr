@@ -1,13 +1,16 @@
-//! Compressed-audio decoding via symphonia: WAV, FLAC, MP3, OGG/Vorbis,
-//! AAC and ALAC in MP4/M4A/MOV, and Opus or Vorbis in WebM/MKV/OGG, video
-//! files' audio tracks included. Each file decodes as ffmpeg decodes it:
-//! encoder priming and padding trimmed.
+//! Compressed-audio and telephony decoding: WAV, FLAC, MP3, OGG/Vorbis,
+//! AAC and ALAC in MP4/M4A/MOV, Opus or Vorbis in WebM/MKV/OGG, video
+//! files' audio tracks included, plus AMR-NB (`.amr`), AMR-WB (`.awb`),
+//! G.722 (`.g722`), and G.729 (`.g729`) when their `codec-*` features are
+//! enabled. Each container file decodes as ffmpeg decodes it: encoder
+//! priming and padding trimmed.
 
 mod api;
 mod frames;
 mod layout;
 mod opus;
 mod stream;
+mod telephony;
 mod trims;
 
 pub use api::{
