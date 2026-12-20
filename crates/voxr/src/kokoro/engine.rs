@@ -195,7 +195,7 @@ where
     /// [`synthesize_stream`](Self::synthesize_stream) with the harmonic source
     /// drawn from `seed` for this call alone. Each chunk keeps its own
     /// `pack[len(ps) - 1]` voice-style row and mixes `seed` with its chunk
-    /// index via [`chunk_seed`].
+    /// index via `chunk_seed`.
     pub fn synthesize_stream_seeded(
         &self,
         text: &str,
