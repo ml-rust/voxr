@@ -16,8 +16,8 @@ mod poly;
 mod sinc;
 
 pub use ffmpeg_compat::{
-    ffmpeg_default_layout, ffmpeg_resampled_len, resample_interleaved_like_ffmpeg,
-    resample_like_ffmpeg, to_mono_like_ffmpeg,
+    downmix_to_stereo, downmix_to_stereo_into, ffmpeg_default_layout, ffmpeg_resampled_len,
+    resample_interleaved_like_ffmpeg, resample_like_ffmpeg, to_mono_like_ffmpeg,
 };
 pub use librosa_compat::{librosa_output_len, resample_like_librosa};
 pub use poly::{PolySample, resample_poly};

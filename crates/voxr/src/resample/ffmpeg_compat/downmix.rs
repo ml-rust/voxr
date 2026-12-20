@@ -155,6 +155,164 @@ pub fn to_mono_like_ffmpeg(
         .collect())
 }
 
+/// The `(left, right)` ITU-R BS.775 stereo downmix weights for the channel at
+/// `position` (one `AV_CH_*` bit).
+fn bs775_weights(position: u64) -> (f32, f32) {
+    use bit::*;
+    let c = std::f32::consts::FRAC_1_SQRT_2;
+    match position {
+        FL => (1.0, 0.0),
+        FR => (0.0, 1.0),
+        FC => (c, c),
+        FLC => (c, 0.0),
+        FRC => (0.0, c),
+        BL | SL => (c, 0.0),
+        BR | SR => (0.0, c),
+        BC => (0.5, 0.5),
+        _ => (0.0, 0.0),
+    }
+}
+
+/// Downmix interleaved samples of `channels` channels into stereo (`[L, R, ...]`)
+/// using ITU-R BS.775 weights, writing directly into `out` with zero allocations.
+///
+/// - 1 channel: duplicated to both L and R.
+/// - 2 channels: copied directly.
+/// - Multichannel (for example 5.1 and 7.1):
+///   `L = FL + 0.7071 * FC + 0.7071 * (BL / SL)` and
+///   `R = FR + 0.7071 * FC + 0.7071 * (BR / SR)`.
+///
+/// Returns the number of `f32` samples written to `out` (`frames * 2`).
+/// Returns [`Error::InvalidArgument`] when `channels` is 0, `samples.len()` is
+/// not divisible by `channels`, `out` is too small, or no valid layout exists.
+pub fn downmix_to_stereo_into(
+    samples: &[f32],
+    channels: u16,
+    layout: Option<u64>,
+    out: &mut [f32],
+) -> Result<usize> {
+    if channels == 0 {
+        return Err(Error::InvalidArgument {
+            arg: "channels",
+            reason: "channel count is 0".to_string(),
+        });
+    }
+    let n = usize::from(channels);
+    if !samples.len().is_multiple_of(n) {
+        return Err(Error::InvalidArgument {
+            arg: "samples",
+            reason: format!(
+                "sample count {} is not divisible by the channel count {n}",
+                samples.len()
+            ),
+        });
+    }
+    let frames = samples.len() / n;
+    let needed = frames
+        .checked_mul(2)
+        .ok_or_else(|| Error::InvalidArgument {
+            arg: "samples",
+            reason: "stereo output sample count overflows usize".to_string(),
+        })?;
+    if out.len() < needed {
+        return Err(Error::InvalidArgument {
+            arg: "out",
+            reason: format!(
+                "output buffer length {} is smaller than required {needed}",
+                out.len()
+            ),
+        });
+    }
+
+    if channels == 1 {
+        for (i, &s) in samples.iter().enumerate() {
+            out[2 * i] = s;
+            out[2 * i + 1] = s;
+        }
+        return Ok(needed);
+    }
+    if channels == 2 {
+        out[..needed].copy_from_slice(samples);
+        return Ok(needed);
+    }
+
+    let mask = layout
+        .filter(|m| m.count_ones() == u32::from(channels))
+        .or_else(|| ffmpeg_default_layout(channels))
+        .ok_or_else(|| Error::InvalidArgument {
+            arg: "layout",
+            reason: format!(
+                "{channels} channels carry no channel layout and no default layout exists for that count"
+            ),
+        })?;
+
+    // Fixed-size stack table keeps this path allocation-free.
+    let mut table = [(0usize, 0.0f32, 0.0f32); 64];
+    let mut table_len = 0usize;
+    let mut ch_idx = 0usize;
+    for b in 0..64 {
+        let p = 1u64 << b;
+        if mask & p != 0 {
+            let (wl, wr) = bs775_weights(p);
+            if (wl != 0.0 || wr != 0.0) && table_len < table.len() {
+                table[table_len] = (ch_idx, wl, wr);
+                table_len += 1;
+            }
+            ch_idx += 1;
+        }
+    }
+
+    for (i, frame) in samples.chunks_exact(n).enumerate() {
+        let mut l = 0.0f32;
+        let mut r = 0.0f32;
+        for &(c, wl, wr) in &table[..table_len] {
+            let s = frame[c];
+            if wl != 0.0 {
+                l += s * wl;
+            }
+            if wr != 0.0 {
+                r += s * wr;
+            }
+        }
+        out[2 * i] = l;
+        out[2 * i + 1] = r;
+    }
+
+    Ok(needed)
+}
+
+/// Downmix interleaved samples of `channels` channels into a newly allocated
+/// stereo `Vec<f32>` using ITU-R BS.775 weights.
+///
+/// See [`downmix_to_stereo_into`] for channel rules and error conditions.
+pub fn downmix_to_stereo(samples: &[f32], channels: u16, layout: Option<u64>) -> Result<Vec<f32>> {
+    if channels == 0 {
+        return Err(Error::InvalidArgument {
+            arg: "channels",
+            reason: "channel count is 0".to_string(),
+        });
+    }
+    let n = usize::from(channels);
+    if !samples.len().is_multiple_of(n) {
+        return Err(Error::InvalidArgument {
+            arg: "samples",
+            reason: format!(
+                "sample count {} is not divisible by the channel count {n}",
+                samples.len()
+            ),
+        });
+    }
+    let needed = (samples.len() / n)
+        .checked_mul(2)
+        .ok_or_else(|| Error::InvalidArgument {
+            arg: "samples",
+            reason: "stereo output sample count overflows usize".to_string(),
+        })?;
+    let mut out = vec![0.0f32; needed];
+    downmix_to_stereo_into(samples, channels, layout, &mut out)?;
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -198,5 +356,49 @@ mod tests {
         assert!(to_mono_like_ffmpeg(&[0.1, 0.2, 0.3], 2, None).is_err());
         assert!(to_mono_like_ffmpeg(&[0.1], 0, None).is_err());
         Ok(())
+    }
+
+    #[test]
+    fn bs775_stereo_downmix_mono_and_stereo() -> Result<()> {
+        assert_eq!(
+            downmix_to_stereo(&[0.25, -0.5], 1, None)?,
+            vec![0.25, 0.25, -0.5, -0.5]
+        );
+        assert_eq!(
+            downmix_to_stereo(&[0.1, 0.2, 0.3, 0.4], 2, None)?,
+            vec![0.1, 0.2, 0.3, 0.4]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn bs775_stereo_downmix_5_1_and_7_1() -> Result<()> {
+        let c = std::f32::consts::FRAC_1_SQRT_2;
+        // 5.1: FL FR FC LFE BL BR
+        let frame_51 = [0.2, 0.3, 0.4, 0.9, 0.5, 0.6];
+        let want_51 = [0.2 + c * 0.4 + c * 0.5, 0.3 + c * 0.4 + c * 0.6];
+        let got_51 = downmix_to_stereo(&frame_51, 6, Some(0x3F))?;
+        assert!((got_51[0] - want_51[0]).abs() < 1e-6);
+        assert!((got_51[1] - want_51[1]).abs() < 1e-6);
+
+        // 7.1: FL FR FC LFE BL BR SL SR (0x63F)
+        let frame_71 = [0.1, 0.2, 0.3, 0.8, 0.4, 0.5, 0.6, 0.7];
+        let want_l = 0.1 + c * 0.3 + c * 0.4 + c * 0.6;
+        let want_r = 0.2 + c * 0.3 + c * 0.5 + c * 0.7;
+        let mut out = [0.0f32; 2];
+        let written = downmix_to_stereo_into(&frame_71, 8, Some(0x63F), &mut out)?;
+        assert_eq!(written, 2);
+        assert!((out[0] - want_l).abs() < 1e-6);
+        assert!((out[1] - want_r).abs() < 1e-6);
+        Ok(())
+    }
+
+    #[test]
+    fn bs775_stereo_downmix_rejects_invalid_inputs() {
+        assert!(downmix_to_stereo(&[0.0], 0, None).is_err());
+        assert!(downmix_to_stereo(&[0.0, 1.0, 2.0], 2, None).is_err());
+        assert!(downmix_to_stereo(&[0.0; 9], 9, None).is_err());
+        let mut tiny = [0.0f32; 1];
+        assert!(downmix_to_stereo_into(&[0.1, 0.2], 2, None, &mut tiny).is_err());
     }
 }

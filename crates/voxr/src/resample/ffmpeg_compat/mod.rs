@@ -18,5 +18,7 @@ mod kernel;
 mod length;
 
 pub use convert::{resample_interleaved_like_ffmpeg, resample_like_ffmpeg};
-pub use downmix::{ffmpeg_default_layout, to_mono_like_ffmpeg};
+pub use downmix::{
+    downmix_to_stereo, downmix_to_stereo_into, ffmpeg_default_layout, to_mono_like_ffmpeg,
+};
 pub use length::ffmpeg_resampled_len;
