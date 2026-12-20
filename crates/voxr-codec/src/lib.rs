@@ -10,10 +10,14 @@
 #[cfg(feature = "cng")]
 pub mod cng;
 mod error;
+#[cfg(any(feature = "g729", feature = "amr-nb", feature = "amr-wb"))]
+pub mod fixed_ops;
 #[cfg(feature = "g711")]
 pub mod g711;
 #[cfg(feature = "g722")]
 pub mod g722;
+#[cfg(feature = "g729")]
+pub mod g729;
 #[cfg(feature = "opus")]
 pub mod opus;
 #[cfg(feature = "resample-stream")]
@@ -24,6 +28,8 @@ mod sample;
 mod traits;
 
 pub use error::Error;
+#[cfg(feature = "g729")]
+pub use g729::{G729Config, G729Decoder, G729FrameParams, G729SidParams};
 #[cfg(feature = "opus")]
 pub use opus::{
     OpusApplication, OpusBandwidth, OpusConfig, OpusDecoder, OpusEncoder, OpusMode, OpusSignal,
