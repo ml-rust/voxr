@@ -3,6 +3,8 @@ use std::cell::Cell;
 
 #[cfg(feature = "amr-nb")]
 use voxr_codec::amr_nb::{AmrNbConfig, AmrNbDecoder, AmrNbEncoder, AmrNbMode};
+#[cfg(feature = "amr-wb")]
+use voxr_codec::amr_wb::{AmrWbConfig, AmrWbDecoder, AmrWbEncoder, AmrWbMode};
 use voxr_codec::cng::{CnPayload, CngAnalyzer, CngGenerator, MAX_CN_ORDER};
 use voxr_codec::g711::{G711Config, PcmaDecoder, PcmaEncoder, PcmuDecoder, PcmuEncoder};
 use voxr_codec::g722::{G722Config, G722Decoder, G722Encoder, G722Mode};
@@ -342,6 +344,49 @@ fn amr_nb_zero_alloc_steady_state() {
         assert_eq!(
             allocs, 0,
             "expected 0 allocations for AMR-NB {mode:?} steady state, got {allocs}"
+        );
+    }
+}
+
+#[cfg(feature = "amr-wb")]
+#[test]
+fn amr_wb_zero_alloc_steady_state() {
+    let modes = [
+        AmrWbMode::Wb660,
+        AmrWbMode::Wb885,
+        AmrWbMode::Wb1265,
+        AmrWbMode::Wb1425,
+        AmrWbMode::Wb1585,
+        AmrWbMode::Wb1825,
+        AmrWbMode::Wb1985,
+        AmrWbMode::Wb2305,
+        AmrWbMode::Wb2385,
+    ];
+    let mut pcm = [0_i16; 320];
+    for (i, s) in pcm.iter_mut().enumerate() {
+        *s = ((i as f32 * 0.195).sin() * 12_000.0) as i16;
+    }
+    let mut pkt = [0u8; 61];
+    let mut out = [0_i16; 320];
+
+    for mode in modes {
+        let mut enc = AmrWbEncoder::new(AmrWbConfig { mode, dtx: false });
+        let mut dec = AmrWbDecoder::new();
+
+        let allocs = count_allocs(|| {
+            for i in 0..50 {
+                let e = enc.encode_i16(&pcm, &mut pkt).unwrap();
+                let slice = &pkt[..e.bytes_written];
+                if i % 15 == 0 {
+                    let _ = dec.decode_lost_i16(320, &mut out).unwrap();
+                } else {
+                    let _ = dec.decode_i16(slice, &mut out).unwrap();
+                }
+            }
+        });
+        assert_eq!(
+            allocs, 0,
+            "expected 0 allocations for AMR-WB {mode:?} steady state, got {allocs}"
         );
     }
 }
