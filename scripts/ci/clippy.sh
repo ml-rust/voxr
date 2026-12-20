@@ -39,11 +39,12 @@ case "$crate" in
         feature_sets=(
             ""
             "g711"
+            "g722"
             "cng"
             "rtp-framing"
             "resample-stream"
-            "g711,cng,rtp-framing,resample-stream"
-            "std,g711,cng,rtp-framing,resample-stream"
+            "g711,g722,cng,rtp-framing,resample-stream"
+            "std,g711,g722,cng,rtp-framing,resample-stream"
             "std,all-p0,g729,amr-nb,amr-wb"
         )
         ;;

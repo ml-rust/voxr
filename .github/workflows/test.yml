@@ -36,7 +36,7 @@ env:
   # The features docs.rs builds, per crate. Kept in step with each crate's
   # `[package.metadata.docs.rs]`.
   VOXR_DOCS_FEATURES: decode,misaki,spacy-tokenizer,spacy-tagger,tts,kokoro,voxcpm,whisper,vits,vad,smart-turn,clap,neucodec,corpus,f16,codec
-  CODEC_DOCS_FEATURES: std,g711,cng,rtp-framing,resample-stream
+  CODEC_DOCS_FEATURES: std,g711,g722,cng,rtp-framing,resample-stream
   NARRATE_DOCS_FEATURES: whisper,stretch,kokoro,vits,voxcpm
 
 jobs:
@@ -191,7 +191,7 @@ jobs:
       - name: Check MSRV (voxr-codec, no_std + docs.rs features)
         run: |
           cargo check -p voxr-codec --no-default-features --lib
-          cargo check -p voxr-codec --no-default-features --lib --features g711,cng,rtp-framing,resample-stream
+          cargo check -p voxr-codec --no-default-features --lib --features g711,g722,cng,rtp-framing,resample-stream
           cargo check -p voxr-codec --lib --features "$CODEC_DOCS_FEATURES"
 
       - name: Check MSRV (voxr-narrate, every non-CUDA feature)
