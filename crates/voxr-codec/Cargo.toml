@@ -1,0 +1,39 @@
+[package]
+name = "voxr-codec"
+version = "0.13.0"
+edition = "2024"
+rust-version = "1.95"
+description = "Pure-Rust, allocation-free packet-level VoIP audio codecs and exact-rational streaming resampling"
+license = "Apache-2.0"
+repository = "https://github.com/ml-rust/voxr"
+documentation = "https://docs.rs/voxr-codec"
+keywords = ["audio", "codec", "voip", "sip", "resample"]
+categories = ["multimedia::audio", "multimedia::encoding", "no-std"]
+exclude = ["tests/", "scripts/"]
+
+[features]
+default = ["std"]
+std = []
+libm = []
+g711 = []
+g722 = []
+opus = []
+cng = []
+resample-stream = []
+rtp-framing = []
+g729 = []
+amr-nb = []
+amr-wb = []
+simd = []
+all-p0 = ["g711", "g722", "opus", "cng", "resample-stream", "rtp-framing"]
+
+[package.metadata.docs.rs]
+features = ["std", "resample-stream"]
+
+[[test]]
+name = "resample_stream"
+required-features = ["resample-stream"]
+
+[[test]]
+name = "zero_alloc"
+required-features = ["resample-stream"]
