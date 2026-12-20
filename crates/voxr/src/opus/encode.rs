@@ -70,8 +70,10 @@ pub fn encode_opus_multichannel(
 
 /// Encoded Opus packet stream with 48 kHz framing and trim metadata.
 pub(super) struct EncodedOpusStream {
-    /// Encoded 20 ms Opus packets covering input PCM plus lookahead flush frames.
-    pub(super) packets: Vec<Vec<u8>>,
+    /// Concatenated encoded 20 ms Opus packets covering input PCM plus lookahead flush frames.
+    data: Vec<u8>,
+    /// Exclusive end offset of each packet within `data`.
+    ends: Vec<usize>,
     /// Encoder algorithmic delay in 48 kHz samples.
     pub(super) pre_skip_48k: u16,
     /// Total input duration in 48 kHz samples per channel after any resampling.
@@ -80,6 +82,18 @@ pub(super) struct EncodedOpusStream {
     pub(super) input_sample_rate: u32,
     /// Channel count (`1` or `2`).
     pub(super) channels: u8,
+}
+
+impl EncodedOpusStream {
+    /// Iterate over each encoded packet slice in order.
+    pub(super) fn packets(&self) -> impl ExactSizeIterator<Item = &[u8]> {
+        let mut start = 0usize;
+        self.ends.iter().map(move |&end| {
+            let packet = &self.data[start..end];
+            start = end;
+            packet
+        })
+    }
 }
 
 /// Check inputs, resample when needed, and encode 20 ms Opus packets plus lookahead flush frames.
@@ -114,7 +128,8 @@ pub(super) fn encode_opus_packets(
 
     let mut frame_buf = vec![0.0f32; frame_len];
     let mut packet_buf = [0u8; MAX_PACKET_BYTES];
-    let mut packets = Vec::with_capacity(total_packets);
+    let mut data = Vec::new();
+    let mut ends = Vec::with_capacity(total_packets);
 
     for packet_idx in 0..total_packets {
         let start = packet_idx * frame_len;
@@ -130,11 +145,13 @@ pub(super) fn encode_opus_packets(
         }
 
         let encoded = encoder.encode_f32(&frame_buf, &mut packet_buf)?;
-        packets.push(packet_buf[..encoded.bytes_written].to_vec());
+        data.extend_from_slice(&packet_buf[..encoded.bytes_written]);
+        ends.push(data.len());
     }
 
     Ok(EncodedOpusStream {
-        packets,
+        data,
+        ends,
         pre_skip_48k,
         total_input_48k,
         input_sample_rate: sample_rate,
@@ -172,9 +189,9 @@ pub fn encode_opus_with_options(
 
     let mut granule_48k = 0u64;
     let mut packets_on_page = 0usize;
-    let total_packets = stream.packets.len();
+    let total_packets = stream.packets().len();
 
-    for (packet_idx, packet) in stream.packets.iter().enumerate() {
+    for (packet_idx, packet) in stream.packets().enumerate() {
         granule_48k += FRAME_SAMPLES_48K as u64;
         writer.push_packet(packet, granule_48k);
         packets_on_page += 1;

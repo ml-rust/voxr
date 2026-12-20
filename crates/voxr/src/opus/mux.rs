@@ -95,13 +95,14 @@ pub fn encode_mp4_opus(
     };
     let track = muxer.add_track(spec).map_err(map_containr)?;
 
-    let total_encoded_48k = stream.packets.len() as u64 * FRAME_SAMPLES_48K as u64;
+    let total_packets = stream.packets().len();
+    let total_encoded_48k = total_packets as u64 * FRAME_SAMPLES_48K as u64;
     let keep_48k = u64::from(stream.pre_skip_48k) + stream.total_input_48k;
     let trailing_pad_48k = total_encoded_48k.saturating_sub(keep_48k);
     let frame_ticks = FRAME_SAMPLES_48K as u64;
-    let last_idx = stream.packets.len().saturating_sub(1);
+    let last_idx = total_packets.saturating_sub(1);
 
-    for (idx, packet) in stream.packets.iter().enumerate() {
+    for (idx, packet) in stream.packets().enumerate() {
         let ts = (idx as i64) * (FRAME_SAMPLES_48K as i64);
         let duration = if idx == last_idx && trailing_pad_48k > 0 {
             frame_ticks.saturating_sub(trailing_pad_48k)
@@ -163,15 +164,16 @@ fn encode_matroska_opus(
     });
     let track = muxer.add_track(spec).map_err(map_containr)?;
 
-    let total_encoded_48k = stream.packets.len() as u64 * FRAME_SAMPLES_48K as u64;
+    let total_packets = stream.packets().len();
+    let total_encoded_48k = total_packets as u64 * FRAME_SAMPLES_48K as u64;
     let keep_48k = u64::from(stream.pre_skip_48k) + stream.total_input_48k;
     let trailing_pad_48k = total_encoded_48k.saturating_sub(keep_48k);
     let final_discard_ns =
         i64::try_from(trailing_pad_48k * NANOS_PER_SEC / u64::from(OPUS_CLOCK_RATE_HZ))
             .unwrap_or(i64::MAX);
 
-    let last_idx = stream.packets.len().saturating_sub(1);
-    for (idx, packet) in stream.packets.iter().enumerate() {
+    let last_idx = total_packets.saturating_sub(1);
+    for (idx, packet) in stream.packets().enumerate() {
         let discard_padding = (idx == last_idx && final_discard_ns > 0).then_some(final_discard_ns);
         muxer
             .write_packet(
