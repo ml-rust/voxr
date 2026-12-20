@@ -182,17 +182,19 @@ fn g729_roundtrip_memory_and_file() {
 
 #[test]
 fn malformed_and_truncated_telephony_inputs_error() {
-    // AMR-NB: empty payload, missing header, truncated frame, reserved FT (10).
+    // AMR-NB: empty payload, missing header, truncated frame, reserved FT (10), NO_DATA-only (15).
     assert!(decode_audio(b"#!AMR\n", None).is_err());
     assert!(decode_audio(b"not amr data", Some("amr")).is_err());
     assert!(decode_audio(b"#!AMR\n\x3c\x01\x02", None).is_err());
     assert!(decode_audio(b"#!AMR\n\x54", None).is_err());
+    assert!(decode_audio(b"#!AMR\n\x78", None).is_err());
 
-    // AMR-WB: empty payload, missing header, truncated frame, reserved FT (11).
+    // AMR-WB: empty payload, missing header, truncated frame, reserved FT (11), NO_DATA-only (15).
     assert!(decode_audio(b"#!AMR-WB\n", None).is_err());
     assert!(decode_audio(b"not awb data", Some("awb")).is_err());
     assert!(decode_audio(b"#!AMR-WB\n\x44\x01\x02", None).is_err());
     assert!(decode_audio(b"#!AMR-WB\n\x5c", None).is_err());
+    assert!(decode_audio(b"#!AMR-WB\n\x78", None).is_err());
 
     // G.722: empty.
     assert!(decode_audio(&[], Some("g722")).is_err());

@@ -231,7 +231,7 @@ pub(super) fn decode_stream(
             edit.skip_frames(sample_rate),
             edit.keep_frames(sample_rate).unwrap_or(frames),
         ),
-        None => (delay, frames.saturating_sub(delay + padding)),
+        None => (delay, frames.saturating_sub(delay.saturating_add(padding))),
     };
     let from = skip.min(frames);
     let to = from.saturating_add(keep).min(frames);

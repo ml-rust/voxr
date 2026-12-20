@@ -70,6 +70,9 @@ pub(super) fn is_telephony(bytes: &[u8], hint: Option<&str>) -> bool {
 /// Returns `None` for non-telephony inputs so the caller can fall through to
 /// symphonia. Returns `Some(Err(Error::Unsupported { .. }))` when a format is
 /// detected without its matching `codec-*` feature enabled.
+///
+/// Lossy telephony codecs decode via `voxr-codec`'s `32_768.0` scaling and
+/// ignore [`IntScale`](super::frames::IntScale).
 pub(super) fn try_decode_telephony(bytes: &[u8], hint: Option<&str>) -> Option<Result<WavData>> {
     let format = detect_format(bytes, hint)?;
     let decoded = match format {
@@ -127,8 +130,9 @@ fn decode_amr_nb(bytes: &[u8]) -> Result<WavData> {
     }
 
     let mut decoder = AmrNbDecoder::new();
-    let mut samples = Vec::new();
+    let mut samples = Vec::with_capacity((rest.len() / 13).saturating_mul(FRAME_SAMPLES));
     let mut frame_buf = [0.0f32; FRAME_SAMPLES];
+    let mut has_data = false;
 
     while !rest.is_empty() {
         let ft = (rest[0] >> 3) & 0x0F;
@@ -141,9 +145,16 @@ fn decode_amr_nb(bytes: &[u8]) -> Result<WavData> {
                 rest.len()
             )));
         }
+        if ft != 15 {
+            has_data = true;
+        }
         let out = decoder.decode_f32(&rest[..frame_len], &mut frame_buf)?;
         samples.extend_from_slice(&frame_buf[..out.samples_per_channel]);
         rest = &rest[frame_len..];
+    }
+
+    if !has_data || samples.is_empty() {
+        return Err(bad("decoded audio is empty".to_string()));
     }
 
     Ok(WavData {
@@ -194,8 +205,9 @@ fn decode_amr_wb(bytes: &[u8]) -> Result<WavData> {
     }
 
     let mut decoder = AmrWbDecoder::new();
-    let mut samples = Vec::new();
+    let mut samples = Vec::with_capacity((rest.len() / 18).saturating_mul(FRAME_SAMPLES));
     let mut frame_buf = [0.0f32; FRAME_SAMPLES];
+    let mut has_data = false;
 
     while !rest.is_empty() {
         let ft = (rest[0] >> 3) & 0x0F;
@@ -208,9 +220,16 @@ fn decode_amr_wb(bytes: &[u8]) -> Result<WavData> {
                 rest.len()
             )));
         }
+        if ft != 15 {
+            has_data = true;
+        }
         let out = decoder.decode_f32(&rest[..frame_len], &mut frame_buf)?;
         samples.extend_from_slice(&frame_buf[..out.samples_per_channel]);
         rest = &rest[frame_len..];
+    }
+
+    if !has_data || samples.is_empty() {
+        return Err(bad("decoded audio is empty".to_string()));
     }
 
     Ok(WavData {
