@@ -205,16 +205,13 @@ mod tests {
         let samples = tone(1000.0, rate, 3000, 1);
         let wav = encode_wav_pcm16(&samples, rate).expect("encode pcm16");
 
-        let dir = std::env::temp_dir().join(format!("boostr-decode-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).expect("create scratch dir");
-        let path = dir.join("tone.wav");
+        let dir = tempfile::tempdir().expect("create scratch dir");
+        let path = dir.path().join("tone.wav");
         std::fs::write(&path, &wav).expect("write scratch wav");
 
         let via_file = decode_audio_file_mono_at(&path, target).expect("decode from file");
         let via_bytes = decode_audio_mono_at(&wav, Some("wav"), target).expect("decode from bytes");
         assert_eq!(via_file, via_bytes);
-
-        std::fs::remove_dir_all(&dir).expect("clean scratch dir");
     }
 
     #[test]
