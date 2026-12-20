@@ -4,9 +4,11 @@ use crate::Error;
 
 /// Convert a normalized `f32` sample in `[-1.0, 1.0]` to `i16`.
 ///
-/// Non-finite inputs (`NaN`, `+Inf`, `-Inf`) map to `0`. Finite values are
-/// scaled by `32768.0`, clamped to `[-32768.0, 32767.0]`, and rounded with
-/// ties away from zero without calling `f32::round()`.
+/// Contract:
+/// - Non-finite inputs (`NaN`, `+Inf`, `-Inf`) map to `0`.
+/// - Finite values are scaled by `32_768.0`, clamped to
+///   `[-32_768.0, 32_767.0]`, and rounded with ties away from zero without
+///   calling `f32::round()`.
 #[inline]
 #[must_use]
 pub fn f32_to_i16(x: f32) -> i16 {
@@ -18,6 +20,23 @@ pub fn f32_to_i16(x: f32) -> i16 {
         scaled + 0.5
     } else {
         scaled - 0.5
+    };
+    rounded as i16
+}
+
+/// Clamp an unscaled `f32` PCM sample to `[-32_768.0, 32_767.0]` and round with
+/// ties away from zero to `i16`. Non-finite inputs map to `0`.
+#[cfg(any(feature = "g711", feature = "g722"))]
+#[inline]
+pub(crate) fn clamp_to_i16(v: f32) -> i16 {
+    if !v.is_finite() {
+        return 0;
+    }
+    let clamped = v.clamp(-32_768.0, 32_767.0);
+    let rounded = if clamped >= 0.0 {
+        clamped + 0.5
+    } else {
+        clamped - 0.5
     };
     rounded as i16
 }

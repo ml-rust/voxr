@@ -1,5 +1,7 @@
 //! ITU-T G.711 Appendix I packet-loss concealment for 8 kHz narrowband audio.
 
+use crate::sample::clamp_to_i16;
+
 /// Pitch history buffer length (48.75 ms at 8 kHz).
 const HISTORY_LEN: usize = 390;
 /// Lookahead / overlap-add delay buffer length (3.75 ms at 8 kHz).
@@ -235,18 +237,4 @@ impl G711Plc {
             self.pitch_pos %= total;
         }
     }
-}
-
-#[inline]
-fn clamp_to_i16(v: f32) -> i16 {
-    if !v.is_finite() {
-        return 0;
-    }
-    let clamped = v.clamp(-32_768.0, 32_767.0);
-    let rounded = if clamped >= 0.0 {
-        clamped + 0.5
-    } else {
-        clamped - 0.5
-    };
-    rounded as i16
 }
