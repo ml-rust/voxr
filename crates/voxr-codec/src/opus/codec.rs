@@ -413,6 +413,11 @@ impl PacketEncoder for OpusEncoder {
 /// All decode, concealment, and FEC calls allocate no heap memory. Calling
 /// [`PacketDecoder::reset`] reconstructs the inner `opus-rs` decoder from the
 /// stored [`OpusConfig`] and is intended for cold paths only.
+///
+/// Under `no_std` (without the `std` feature), `OpusDecoder` embeds a
+/// 46,080-byte inline `f32_scratch` array (`5760 * 2` `f32` samples for
+/// 120 ms stereo at 48 kHz) directly in the struct. Place it in static
+/// storage or construct it off small stacks.
 pub struct OpusDecoder {
     config: OpusConfig,
     inner: opus_rs::OpusDecoder,
