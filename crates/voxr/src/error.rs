@@ -46,6 +46,11 @@ pub enum Error {
     #[error(transparent)]
     Boostr(#[from] boostr::error::Error),
 
+    /// Error from a packet codec or streaming resampler.
+    #[cfg(feature = "codec")]
+    #[error(transparent)]
+    Codec(#[from] voxr_codec::Error),
+
     /// IO error.
     #[error("io error: {0}")]
     Io(#[from] std::io::Error),

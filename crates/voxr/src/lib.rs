@@ -40,6 +40,8 @@ pub mod wav;
 
 #[cfg(feature = "clap")]
 pub mod clap;
+#[cfg(feature = "codec")]
+pub use voxr_codec as codec;
 #[cfg(feature = "corpus")]
 pub mod corpus;
 #[cfg(feature = "decode")]

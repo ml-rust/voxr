@@ -93,6 +93,8 @@ regexr = { version = "0.6", optional = true, default-features = false }
 # `vits` and no feature of its own: every such checkpoint needs it, and its
 # rayon, regex and rkyv dependencies already link through boostr and splintr.
 uroman = { version = "0.7", optional = true }
+# Packet-level VoIP codecs and exact-rational streaming resampling.
+voxr-codec = { path = "../voxr-codec", version = "=0.13.0", default-features = false, optional = true }
 
 [dev-dependencies]
 tempfile = "3"
@@ -167,6 +169,17 @@ corpus = ["whisper", "vad", "boostr/neucodec", "decode"]
 cuda = ["boostr/cuda"]
 wgpu = ["boostr/wgpu", "numr/wgpu"]
 f16 = ["boostr/f16"]
+# Packet-level VoIP codecs and exact-rational streaming resampling.
+codec = ["dep:voxr-codec", "voxr-codec/std", "voxr-codec/resample-stream"]
+codec-g711 = ["codec", "voxr-codec/g711"]
+codec-g722 = ["codec", "voxr-codec/g722"]
+codec-opus = ["codec", "voxr-codec/opus"]
+codec-cng = ["codec", "voxr-codec/cng"]
+codec-rtp = ["codec", "voxr-codec/rtp-framing"]
+codec-g729 = ["codec", "voxr-codec/g729"]
+codec-amr-nb = ["codec", "voxr-codec/amr-nb"]
+codec-amr-wb = ["codec", "voxr-codec/amr-wb"]
+codec-voip = ["codec-g711", "codec-g722", "codec-opus", "codec-cng", "codec-rtp"]
 
 [package.metadata.docs.rs]
 # docs.rs has no CUDA toolkit, so `cuda` stays off. Every feature listed here
@@ -189,6 +202,7 @@ features = [
   "corpus",
   "wgpu",
   "f16",
+  "codec",
 ]
 
 # Fixture-gated integration tests that need a model gate. Without these
