@@ -2,9 +2,26 @@
 
 All notable changes to this project are documented here. The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-Each release must have a non-empty section here before it can be tagged — `.github/workflows/release-validate.yml` refuses a tag whose version has no entry, and the GitHub Release body is this file's section for that version. voxr and voxr-narrate release together at one version.
+Each release must have a non-empty section here before it can be tagged — `.github/workflows/release-validate.yml` refuses a tag whose version has no entry, and the GitHub Release body is this file's section for that version. voxr-codec, voxr, and voxr-narrate release together at one version.
 
 ## [Unreleased]
+
+## [0.14.0] - 2026-12-20
+
+### Added
+
+- A standalone telephony and streaming audio codec library supports G.711, G.722, Opus, G.729A/AB, AMR-NB, and AMR-WB in pure Rust without machine learning dependencies.
+- Packet loss concealment, comfort noise generation, dual-tone multi-frequency event framing, and RTP payload packing support real-time voice over IP pipelines without heap allocations.
+- Stateful streaming resampling converts live audio frames cleanly across common telephony and speech sample rates.
+- Audio files can now be written directly as lossless FLAC, Ogg Opus, WebM, Matroska, and MP4 without external tools.
+- Native file decoding now reads AMR-NB, AMR-WB, G.722, and G.729 recordings directly in both the core library and narration tools.
+- Packet-level compressed audio decoding, stereo downmixing, real-time mixing primitives, and optional live Linux audio output support low-latency playback.
+
+### Fixed
+
+- MP4 Opus files now apply edit-list trimming accurately during decoding.
+- Decoders now guard against crafted container delay and padding overflows and reject empty silence-only AMR files.
+- Real-time audio output avoids teardown hangs, resets recovery retries cleanly, and stays idle while paused.
 
 ## [0.13.0] - 2026-12-20
 
