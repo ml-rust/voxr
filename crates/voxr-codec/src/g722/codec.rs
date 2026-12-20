@@ -233,17 +233,23 @@ impl PacketDecoder for G722Decoder {
 
     fn decode_f32(&mut self, packet: &[u8], out: &mut [f32]) -> Result<DecodeOutput, Error> {
         let samples = check_decode_lengths(packet.len(), out.len())?;
-        let mut raw = [0i16; MAX_FRAME_SAMPLES];
-        let mut blended = [0i16; MAX_FRAME_SAMPLES];
-        self.decode_pairs_into(packet, &mut raw[..samples]);
-        let src = if let Some(ref mut plc) = self.plc {
-            plc.process_good_frame(&raw[..samples], &mut blended[..samples]);
-            &blended[..samples]
+        if self.plc.is_some() {
+            let mut raw = [0i16; MAX_FRAME_SAMPLES];
+            let mut blended = [0i16; MAX_FRAME_SAMPLES];
+            self.decode_pairs_into(packet, &mut raw[..samples]);
+            if let Some(ref mut plc) = self.plc {
+                plc.process_good_frame(&raw[..samples], &mut blended[..samples]);
+            }
+            for (dst, &s) in out[..samples].iter_mut().zip(blended[..samples].iter()) {
+                *dst = i16_to_f32(s);
+            }
         } else {
-            &raw[..samples]
-        };
-        for (dst, &s) in out[..samples].iter_mut().zip(src.iter()) {
-            *dst = i16_to_f32(s);
+            let (pairs, _) = out[..samples].as_chunks_mut::<2>();
+            for (&code, pair) in packet.iter().zip(pairs.iter_mut()) {
+                let (s0, s1) = self.core.decode_pair(code);
+                pair[0] = i16_to_f32(s0);
+                pair[1] = i16_to_f32(s1);
+            }
         }
         Ok(DecodeOutput {
             samples_per_channel: samples,

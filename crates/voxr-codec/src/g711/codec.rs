@@ -266,17 +266,18 @@ impl PacketDecoder for PcmuDecoder {
     fn decode_f32(&mut self, packet: &[u8], out: &mut [f32]) -> Result<DecodeOutput, Error> {
         let n = packet.len();
         check_decode_lengths(CodecId::Pcmu, n, out.len())?;
-        let mut raw = [0i16; MAX_FRAME_SAMPLES];
-        let mut delayed = [0i16; MAX_FRAME_SAMPLES];
-        decode_with_lut(packet, &mut raw[..n], &ULAW_TO_PCM16);
-        let src = if let Some(ref mut plc) = self.plc {
+        if let Some(ref mut plc) = self.plc {
+            let mut raw = [0i16; MAX_FRAME_SAMPLES];
+            let mut delayed = [0i16; MAX_FRAME_SAMPLES];
+            decode_with_lut(packet, &mut raw[..n], &ULAW_TO_PCM16);
             plc.process_good_frame(&raw[..n], &mut delayed[..n]);
-            &delayed[..n]
+            for (dst, &s) in out[..n].iter_mut().zip(delayed[..n].iter()) {
+                *dst = i16_to_f32(s);
+            }
         } else {
-            &raw[..n]
-        };
-        for (dst, &s) in out[..n].iter_mut().zip(src.iter()) {
-            *dst = i16_to_f32(s);
+            for (dst, &b) in out[..n].iter_mut().zip(packet.iter()) {
+                *dst = i16_to_f32(ULAW_TO_PCM16[b as usize]);
+            }
         }
         Ok(DecodeOutput {
             samples_per_channel: n,
@@ -385,17 +386,18 @@ impl PacketDecoder for PcmaDecoder {
     fn decode_f32(&mut self, packet: &[u8], out: &mut [f32]) -> Result<DecodeOutput, Error> {
         let n = packet.len();
         check_decode_lengths(CodecId::Pcma, n, out.len())?;
-        let mut raw = [0i16; MAX_FRAME_SAMPLES];
-        let mut delayed = [0i16; MAX_FRAME_SAMPLES];
-        decode_with_lut(packet, &mut raw[..n], &ALAW_TO_PCM16);
-        let src = if let Some(ref mut plc) = self.plc {
+        if let Some(ref mut plc) = self.plc {
+            let mut raw = [0i16; MAX_FRAME_SAMPLES];
+            let mut delayed = [0i16; MAX_FRAME_SAMPLES];
+            decode_with_lut(packet, &mut raw[..n], &ALAW_TO_PCM16);
             plc.process_good_frame(&raw[..n], &mut delayed[..n]);
-            &delayed[..n]
+            for (dst, &s) in out[..n].iter_mut().zip(delayed[..n].iter()) {
+                *dst = i16_to_f32(s);
+            }
         } else {
-            &raw[..n]
-        };
-        for (dst, &s) in out[..n].iter_mut().zip(src.iter()) {
-            *dst = i16_to_f32(s);
+            for (dst, &b) in out[..n].iter_mut().zip(packet.iter()) {
+                *dst = i16_to_f32(ALAW_TO_PCM16[b as usize]);
+            }
         }
         Ok(DecodeOutput {
             samples_per_channel: n,
