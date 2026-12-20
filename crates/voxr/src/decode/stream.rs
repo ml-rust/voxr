@@ -227,11 +227,11 @@ pub(super) fn decode_stream(
         delay.max(at_rate(mkv.codec_delay_ns))
     };
     let (skip, keep) = match trims.edit {
-        Some(edit) if !opus => (
+        Some(edit) => (
             edit.skip_frames(sample_rate),
             edit.keep_frames(sample_rate).unwrap_or(frames),
         ),
-        _ => (delay, frames.saturating_sub(delay + padding)),
+        None => (delay, frames.saturating_sub(delay + padding)),
     };
     let from = skip.min(frames);
     let to = from.saturating_add(keep).min(frames);
