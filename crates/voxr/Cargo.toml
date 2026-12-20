@@ -214,6 +214,10 @@ name = "decode_ffmpeg_parity"
 required-features = ["decode"]
 
 [[test]]
+name = "opus_encode"
+required-features = ["codec-opus", "decode"]
+
+[[test]]
 name = "whisper_integration"
 required-features = ["whisper", "vad"]
 

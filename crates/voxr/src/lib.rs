@@ -50,6 +50,8 @@ pub mod decode;
 pub mod kokoro;
 #[cfg(feature = "moonshine")]
 pub mod moonshine;
+#[cfg(feature = "codec-opus")]
+pub mod opus;
 #[cfg(feature = "tts")]
 pub mod tts;
 #[cfg(feature = "smart-turn")]
@@ -82,6 +84,8 @@ pub use ffmpeg::{ffmpeg_program, ffprobe_program};
 pub use lang::{Lang, LangTag};
 #[cfg(feature = "moonshine")]
 pub use moonshine::{MoonshineBundle, MoonshineClient, MoonshineStream};
+#[cfg(feature = "codec-opus")]
+pub use opus::{OpusFileOptions, encode_opus, encode_opus_multichannel, encode_opus_with_options};
 pub use pitch::{PitchOptions, PitchTrack, estimate_pitch};
 pub use quality::{TakeQuality, measure_quality};
 pub use resample::{
