@@ -7,6 +7,8 @@
 
 #![cfg_attr(not(feature = "std"), no_std)]
 
+#[cfg(feature = "amr-nb")]
+pub mod amr_nb;
 #[cfg(feature = "cng")]
 pub mod cng;
 mod error;
@@ -27,6 +29,8 @@ pub mod rtp;
 mod sample;
 mod traits;
 
+#[cfg(feature = "amr-nb")]
+pub use amr_nb::{AmrNbConfig, AmrNbDecoder, AmrNbEncoder, AmrNbMode};
 pub use error::Error;
 #[cfg(feature = "g729")]
 pub use g729::{G729Config, G729Decoder, G729Encoder, G729FrameParams, G729SidParams};

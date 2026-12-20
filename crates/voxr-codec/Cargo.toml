@@ -66,5 +66,9 @@ name = "amr_rtp_framing"
 required-features = ["rtp-framing"]
 
 [[test]]
+name = "amr_nb_conformance"
+required-features = ["amr-nb"]
+
+[[test]]
 name = "zero_alloc"
-required-features = ["resample-stream", "g711", "g722", "opus", "cng", "g729", "rtp-framing"]
+required-features = ["resample-stream", "g711", "g722", "opus", "cng", "g729", "rtp-framing", "amr-nb"]
