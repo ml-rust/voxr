@@ -91,6 +91,8 @@ pub use lang::{Lang, LangTag};
 pub use moonshine::{MoonshineBundle, MoonshineClient, MoonshineStream};
 #[cfg(feature = "codec-opus")]
 pub use opus::{OpusFileOptions, encode_opus, encode_opus_multichannel, encode_opus_with_options};
+#[cfg(feature = "mux-opus")]
+pub use opus::{encode_mkv_opus, encode_mp4_opus, encode_webm_opus};
 pub use pitch::{PitchOptions, PitchTrack, estimate_pitch};
 pub use quality::{TakeQuality, measure_quality};
 pub use resample::{

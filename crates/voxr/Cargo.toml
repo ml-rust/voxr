@@ -180,6 +180,8 @@ codec-g729 = ["codec", "voxr-codec/g729"]
 codec-amr-nb = ["codec", "voxr-codec/amr-nb"]
 codec-amr-wb = ["codec", "voxr-codec/amr-wb"]
 codec-voip = ["codec-g711", "codec-g722", "codec-opus", "codec-cng", "codec-rtp"]
+# WebM, MKV, and MP4 Opus audio muxing via containr.
+mux-opus = ["dep:containr", "codec-opus"]
 
 [package.metadata.docs.rs]
 # docs.rs has no CUDA toolkit, so `cuda` stays off. Every feature listed here
@@ -204,6 +206,7 @@ features = [
   "f16",
   "codec",
   "codec-voip",
+  "mux-opus",
 ]
 
 # Fixture-gated integration tests that need a model gate. Without these
@@ -220,6 +223,10 @@ required-features = ["decode"]
 [[test]]
 name = "opus_encode"
 required-features = ["codec-opus", "decode"]
+
+[[test]]
+name = "opus_mux"
+required-features = ["mux-opus", "decode"]
 
 [[test]]
 name = "telephony_decode"

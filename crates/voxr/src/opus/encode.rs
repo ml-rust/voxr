@@ -8,10 +8,10 @@ use crate::error::{Error, Result};
 use crate::resample::resample;
 
 /// Internal Opus timing clock rate in Hz (RFC 7845 §4).
-const OPUS_CLOCK_RATE_HZ: u32 = 48_000;
+pub(super) const OPUS_CLOCK_RATE_HZ: u32 = 48_000;
 
 /// Number of 48 kHz samples in one 20 ms Opus frame.
-const FRAME_SAMPLES_48K: usize = 960;
+pub(super) const FRAME_SAMPLES_48K: usize = 960;
 
 /// Maximum encoded bytes in one Opus packet.
 const MAX_PACKET_BYTES: usize = 1276;
@@ -68,22 +68,27 @@ pub fn encode_opus_multichannel(
     encode_opus_with_options(samples, sample_rate, channels, OpusFileOptions::default())
 }
 
-/// Encode interleaved mono or stereo `f32` PCM samples as an Ogg/Opus (`.opus`) file.
-///
-/// Emits RFC 7845 `OpusHead` and `OpusTags` headers, feeds 20 ms frames plus
-/// zero-padded flush frames to clear the encoder lookahead, and sets the final
-/// EOS granule position to `pre_skip_48k + total_input_samples_at_48k` so
-/// compliant decoders trim both priming and trailing padding.
-///
-/// Returns [`Error::InvalidArgument`] when `sample_rate` is 0, `channels` is not
-/// `1` or `2`, `samples` is empty or not divisible by `channels`, or `options`
-/// contains an out-of-range bitrate or complexity.
-pub fn encode_opus_with_options(
+/// Encoded Opus packet stream with 48 kHz framing and trim metadata.
+pub(super) struct EncodedOpusStream {
+    /// Encoded 20 ms Opus packets covering input PCM plus lookahead flush frames.
+    pub(super) packets: Vec<Vec<u8>>,
+    /// Encoder algorithmic delay in 48 kHz samples.
+    pub(super) pre_skip_48k: u16,
+    /// Total input duration in 48 kHz samples per channel after any resampling.
+    pub(super) total_input_48k: u64,
+    /// Original caller sample rate in Hz.
+    pub(super) input_sample_rate: u32,
+    /// Channel count (`1` or `2`).
+    pub(super) channels: u8,
+}
+
+/// Check inputs, resample when needed, and encode 20 ms Opus packets plus lookahead flush frames.
+pub(super) fn encode_opus_packets(
     samples: &[f32],
     sample_rate: u32,
     channels: u16,
     options: OpusFileOptions,
-) -> Result<Vec<u8>> {
+) -> Result<EncodedOpusStream> {
     validate_inputs(samples, sample_rate, channels, options)?;
 
     let ch = channels as usize;
@@ -105,20 +110,11 @@ pub fn encode_opus_with_options(
 
     let frame_samples = (enc_rate / 50) as usize; // 20 ms
     let frame_len = frame_samples * ch;
-    let flush_frames = usize::from(pre_skip_48k).div_ceil(FRAME_SAMPLES_48K);
-    let data_frames = total_input_frames.div_ceil(frame_samples);
-    let total_packets = data_frames + flush_frames;
-
-    let mut writer = OggWriter::new(DEFAULT_STREAM_SERIAL);
-    let head = build_opus_head(channels as u8, pre_skip_48k, sample_rate);
-    writer.write_standalone_packet(&head, FLAG_BOS, 0);
-    let tags = build_opus_tags(OPUS_VENDOR);
-    writer.write_standalone_packet(&tags, 0, 0);
+    let total_packets = (total_input_frames + delay_samples as usize).div_ceil(frame_samples);
 
     let mut frame_buf = vec![0.0f32; frame_len];
     let mut packet_buf = [0u8; MAX_PACKET_BYTES];
-    let mut granule_48k = 0u64;
-    let mut packets_on_page = 0usize;
+    let mut packets = Vec::with_capacity(total_packets);
 
     for packet_idx in 0..total_packets {
         let start = packet_idx * frame_len;
@@ -134,8 +130,53 @@ pub fn encode_opus_with_options(
         }
 
         let encoded = encoder.encode_f32(&frame_buf, &mut packet_buf)?;
+        packets.push(packet_buf[..encoded.bytes_written].to_vec());
+    }
+
+    Ok(EncodedOpusStream {
+        packets,
+        pre_skip_48k,
+        total_input_48k,
+        input_sample_rate: sample_rate,
+        channels: channels as u8,
+    })
+}
+
+/// Encode interleaved mono or stereo `f32` PCM samples as an Ogg/Opus (`.opus`) file.
+///
+/// Emits RFC 7845 `OpusHead` and `OpusTags` headers, feeds 20 ms frames plus
+/// zero-padded flush frames to clear the encoder lookahead, and sets the final
+/// EOS granule position to `pre_skip_48k + total_input_samples_at_48k` so
+/// compliant decoders trim both priming and trailing padding.
+///
+/// Returns [`Error::InvalidArgument`] when `sample_rate` is 0, `channels` is not
+/// `1` or `2`, `samples` is empty or not divisible by `channels`, or `options`
+/// contains an out-of-range bitrate or complexity.
+pub fn encode_opus_with_options(
+    samples: &[f32],
+    sample_rate: u32,
+    channels: u16,
+    options: OpusFileOptions,
+) -> Result<Vec<u8>> {
+    let stream = encode_opus_packets(samples, sample_rate, channels, options)?;
+
+    let mut writer = OggWriter::new(DEFAULT_STREAM_SERIAL);
+    let head = build_opus_head(
+        stream.channels,
+        stream.pre_skip_48k,
+        stream.input_sample_rate,
+    );
+    writer.write_standalone_packet(&head, FLAG_BOS, 0);
+    let tags = build_opus_tags(OPUS_VENDOR);
+    writer.write_standalone_packet(&tags, 0, 0);
+
+    let mut granule_48k = 0u64;
+    let mut packets_on_page = 0usize;
+    let total_packets = stream.packets.len();
+
+    for (packet_idx, packet) in stream.packets.iter().enumerate() {
         granule_48k += FRAME_SAMPLES_48K as u64;
-        writer.push_packet(&packet_buf[..encoded.bytes_written], granule_48k);
+        writer.push_packet(packet, granule_48k);
         packets_on_page += 1;
 
         if packets_on_page >= PACKETS_PER_PAGE && packet_idx + 1 < total_packets {
@@ -144,7 +185,7 @@ pub fn encode_opus_with_options(
         }
     }
 
-    let final_granule = u64::from(pre_skip_48k) + total_input_48k;
+    let final_granule = u64::from(stream.pre_skip_48k) + stream.total_input_48k;
     Ok(writer.finish(final_granule))
 }
 
