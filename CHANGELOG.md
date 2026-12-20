@@ -6,6 +6,23 @@ Each release must have a non-empty section here before it can be tagged — `.gi
 
 ## [Unreleased]
 
+### Breaking
+
+- Transcription options add fields for language restriction and primary-language bias, so struct literals must include default fill syntax.
+- Turn completion directory loading requires shape operations on the runtime client bound.
+
+### Added
+
+- Opt-in Moonshine streaming speech recognition provides a transcription bundle and benchmark example for incremental transcripts.
+- Kokoro synthesis streams audio chunks with raised-cosine crossfading across chunk boundaries and supports seeded streaming runs.
+- Turn completion scoring loads quantized checkpoint files directly and quantizes unquantized encoder weights at load time.
+- Turn completion directory loading falls back to a single quantized file when no standard checkpoint file is present.
+- Automatic speech language detection restricts detection to a ranked list of candidate languages with an optional bias favoring the primary language.
+
+### Changed
+
+- Turn completion directory loading with an explicit compute data type rejects quantized files with an error pointing to the dedicated loaders.
+
 ## [0.12.0] - 2026-12-18
 
 ### Added
