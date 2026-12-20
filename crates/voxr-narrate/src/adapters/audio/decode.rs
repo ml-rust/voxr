@@ -24,7 +24,8 @@ pub fn to_16k(samples: &[f32], rate: u32) -> Result<Vec<f32>> {
 /// `samples()`, which decodes through `ffmpeg -ac 1 -ar 48000`.
 ///
 /// Any container voxr decodes is read: WAV, FLAC, MP3, AAC and ALAC in
-/// MP4/M4A/MOV, and Opus and Vorbis in Ogg, WebM and MKV. The channels mix
+/// MP4/M4A/MOV, Opus and Vorbis in Ogg, WebM and MKV, and AMR-NB, AMR-WB,
+/// G.722 and G.729 telephony streams. The channels mix
 /// through [`voxr::to_mono_like_ffmpeg`], then resample through
 /// [`voxr::resample_like_ffmpeg`]. A file voxr does not decode goes
 /// through that ffmpeg command, `$FFMPEG` or `ffmpeg` on `PATH`.
@@ -92,7 +93,7 @@ pub(super) fn decode_mono(path: &Path) -> Result<Native> {
         Err(e) => {
             return Err(Error::DataError {
                 reason: format!(
-                    "decoding {}: {e}. Pass a WAV, FLAC, MP3, M4A, MP4, MOV, MKV, WebM, Ogg or Opus file",
+                    "decoding {}: {e}. Pass a WAV, FLAC, MP3, M4A, MP4, MOV, MKV, WebM, Ogg, Opus, AMR, AWB, G.722 or G.729 file",
                     path.display()
                 ),
             });
