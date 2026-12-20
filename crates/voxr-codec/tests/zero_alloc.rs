@@ -1,7 +1,10 @@
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 
+use voxr_codec::cng::{CnPayload, CngAnalyzer, CngGenerator, MAX_CN_ORDER};
+use voxr_codec::g711::{G711Config, PcmaDecoder, PcmaEncoder, PcmuDecoder, PcmuEncoder};
 use voxr_codec::resample::{ResampleQuality, StreamingResampler};
+use voxr_codec::{PacketDecoder, PacketEncoder};
 
 struct CountingAllocator;
 
@@ -65,4 +68,49 @@ fn streaming_resampler_zero_alloc_steady_state() {
             "expected 0 allocations for {from}->{to} {quality:?}, got {allocs}"
         );
     }
+}
+
+#[test]
+fn g711_and_cng_zero_alloc_steady_state() {
+    let mut pcmu_enc = PcmuEncoder::new();
+    let mut pcmu_dec = PcmuDecoder::new(G711Config { plc: true });
+    let mut pcma_enc = PcmaEncoder::new();
+    let mut pcma_dec = PcmaDecoder::new(G711Config { plc: true });
+    let pcm = [1024_i16; 160];
+    let mut pkt = [0u8; 160];
+    let mut out = [0_i16; 160];
+
+    let mut cng_gen = CngGenerator::new();
+    let cng_analyzer = CngAnalyzer::new(6);
+    let payload = CnPayload {
+        noise_level_dbov: 50,
+        reflection_coeffs: [0.2; MAX_CN_ORDER],
+        order: 6,
+    };
+    cng_gen.update(&payload);
+    let mut cng_out = [0_i16; 160];
+
+    let allocs = count_allocs(|| {
+        for i in 0..10_000 {
+            let _ = pcmu_enc.encode_i16(&pcm, &mut pkt).unwrap();
+            if i % 10 == 0 {
+                let _ = pcmu_dec.decode_lost_i16(160, &mut out).unwrap();
+            } else {
+                let _ = pcmu_dec.decode_i16(&pkt, &mut out).unwrap();
+            }
+            let _ = pcma_enc.encode_i16(&pcm, &mut pkt).unwrap();
+            if i % 10 == 0 {
+                let _ = pcma_dec.decode_lost_i16(160, &mut out).unwrap();
+            } else {
+                let _ = pcma_dec.decode_i16(&pkt, &mut out).unwrap();
+            }
+            cng_gen.generate_i16(&mut cng_out);
+            let analyzed = cng_analyzer.analyze_i16(&cng_out);
+            cng_gen.update(&analyzed);
+        }
+    });
+    assert_eq!(
+        allocs, 0,
+        "expected 0 allocations for G.711 + CNG steady state, got {allocs}"
+    );
 }

@@ -7,9 +7,15 @@
 
 #![cfg_attr(not(feature = "std"), no_std)]
 
+#[cfg(feature = "cng")]
+pub mod cng;
 mod error;
+#[cfg(feature = "g711")]
+pub mod g711;
 #[cfg(feature = "resample-stream")]
 pub mod resample;
+#[cfg(feature = "rtp-framing")]
+pub mod rtp;
 mod sample;
 mod traits;
 
