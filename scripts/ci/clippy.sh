@@ -38,8 +38,12 @@ case "$crate" in
         no_default=1
         feature_sets=(
             ""
+            "g711"
+            "cng"
+            "rtp-framing"
             "resample-stream"
-            "std,resample-stream"
+            "g711,cng,rtp-framing,resample-stream"
+            "std,g711,cng,rtp-framing,resample-stream"
             "std,all-p0,g729,amr-nb,amr-wb"
         )
         ;;
