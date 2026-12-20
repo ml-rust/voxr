@@ -95,6 +95,9 @@ regexr = { version = "0.6", optional = true, default-features = false }
 uroman = { version = "0.7", optional = true }
 # Packet-level VoIP codecs and exact-rational streaming resampling.
 voxr-codec = { path = "../voxr-codec", version = "=0.13.0", default-features = false, optional = true }
+# Runtime dynamic loading of OS audio libraries (for example libasound.so.2 on
+# Linux) behind `audio-out`, avoiding build-time system dev headers.
+libloading = { version = "0.9", optional = true }
 
 [dev-dependencies]
 tempfile = "3"
@@ -109,6 +112,11 @@ default = []
 
 # Compressed containers beyond RIFF/WAVE.
 decode = ["dep:symphonia", "dep:opus-rs", "dep:containr"]
+# Lock-free, zero-unsafe real-time audio ring buffer, clock, and mixer.
+realtime = []
+# Live OS audio output draining `AudioRingConsumer` and advancing
+# `AudioHardwareClock` via dynamically loaded platform audio libraries.
+audio-out = ["realtime", "dep:libloading"]
 # misaki English G2P from raw text or pre-tagged tokens, with the US and GB
 # lexicons embedded. No system dependencies. Implies `spacy-tagger` (and so
 # `spacy-tokenizer`), the tokenizer and tagger misaki's pipeline reads its
@@ -188,6 +196,8 @@ mux-opus = ["dep:containr", "codec-opus"]
 # builds on the CPU backend alone.
 features = [
   "decode",
+  "realtime",
+  "audio-out",
   "misaki",
   "spacy-tokenizer",
   "spacy-tagger",

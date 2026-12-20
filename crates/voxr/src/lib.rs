@@ -53,6 +53,8 @@ pub mod kokoro;
 pub mod moonshine;
 #[cfg(feature = "codec-opus")]
 pub mod opus;
+#[cfg(feature = "realtime")]
+pub mod realtime;
 #[cfg(feature = "tts")]
 pub mod tts;
 #[cfg(feature = "smart-turn")]
@@ -74,8 +76,8 @@ pub use corpus::{
 };
 #[cfg(feature = "decode")]
 pub use decode::{
-    decode_audio, decode_audio_file_mono_at, decode_audio_like_ffmpeg, decode_audio_mono_at,
-    extension_hint,
+    AudioPacketCodec, AudioPacketConfig, AudioPacketDecoder, DecodedAudioPacket, decode_audio,
+    decode_audio_file_mono_at, decode_audio_like_ffmpeg, decode_audio_mono_at, extension_hint,
 };
 pub use eval::{
     ErrorRate, align, by_group, canonical_character_error_rate, canonical_word_error_rate,
@@ -95,11 +97,23 @@ pub use opus::{OpusFileOptions, encode_opus, encode_opus_multichannel, encode_op
 pub use opus::{encode_mkv_opus, encode_mp4_opus, encode_webm_opus};
 pub use pitch::{PitchOptions, PitchTrack, estimate_pitch};
 pub use quality::{TakeQuality, measure_quality};
+#[cfg(all(feature = "audio-out", target_os = "linux"))]
+pub use realtime::AlsaSink;
+#[cfg(feature = "realtime")]
+pub use realtime::{
+    AudioHardwareClock, AudioMixer, AudioRingConsumer, AudioRingProducer, Q16_ONE, StreamId,
+    audio_ring,
+};
+#[cfg(feature = "audio-out")]
+pub use realtime::{
+    AudioOutBackendKind, AudioOutConfig, AudioOutProbe, AudioOutSink, AudioPlaybackPump,
+    MemoryAudioCapture, MemoryAudioSink, probe_audio_out_backend,
+};
 pub use resample::{
-    DEFAULT_TAPS_PER_PHASE, MAX_FILTER_TAPS, PolySample, ffmpeg_default_layout,
-    ffmpeg_resampled_len, librosa_output_len, resample, resample_interleaved_like_ffmpeg,
-    resample_like_ffmpeg, resample_like_librosa, resample_poly, resample_with_taps,
-    to_mono_at_rate, to_mono_like_ffmpeg,
+    DEFAULT_TAPS_PER_PHASE, MAX_FILTER_TAPS, PolySample, downmix_to_stereo, downmix_to_stereo_into,
+    ffmpeg_default_layout, ffmpeg_resampled_len, librosa_output_len, resample,
+    resample_interleaved_like_ffmpeg, resample_like_ffmpeg, resample_like_librosa, resample_poly,
+    resample_with_taps, to_mono_at_rate, to_mono_like_ffmpeg,
 };
 pub use spectral::{SpectralDistance, multi_resolution_stft_distance, snr_db};
 pub use stretch::{MAX_TEMPO, MIN_TEMPO, PcmSample, atempo, atempo_interleaved, atempo_pcm16};

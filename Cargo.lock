@@ -178,9 +178,9 @@ dependencies = [
 
 [[package]]
 name = "boostr"
-version = "0.13.0"
+version = "0.15.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5015301adfae76d551dde29b2456bb01b47a60f0bed3d6d712cb8c2e84d75873"
+checksum = "7f2d1961f026ba8180dcd3d00b1a2578a448b59d249b6b26e5f93faff98c617e"
 dependencies = [
  "blake3",
  "bytemuck",
@@ -2442,7 +2442,7 @@ dependencies = [
 
 [[package]]
 name = "voxr"
-version = "0.12.0"
+version = "0.13.0"
 dependencies = [
  "biquad",
  "boostr",
@@ -2450,6 +2450,7 @@ dependencies = [
  "containr",
  "flate2",
  "hound",
+ "libloading 0.9.1",
  "numr",
  "opus-rs",
  "regexr",
@@ -2468,7 +2469,7 @@ dependencies = [
 
 [[package]]
 name = "voxr-narrate"
-version = "0.12.0"
+version = "0.13.0"
 dependencies = [
  "biquad",
  "boostr",
