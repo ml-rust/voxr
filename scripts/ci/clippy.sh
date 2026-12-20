@@ -42,6 +42,7 @@ case "$crate" in
             "g711"
             "g722"
             "g729"
+            "amr-nb"
             "opus,libm"
             "cng"
             "rtp-framing"
