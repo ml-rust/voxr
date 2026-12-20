@@ -7,7 +7,10 @@ use voxr_codec::g722::{G722Config, G722Decoder, G722Encoder, G722Mode};
 use voxr_codec::g729::{G729Config, G729Decoder, G729Encoder};
 use voxr_codec::opus::{OpusApplication, OpusConfig, OpusDecoder, OpusEncoder};
 use voxr_codec::resample::{ResampleQuality, StreamingResampler};
-use voxr_codec::{PacketDecoder, PacketEncoder};
+use voxr_codec::{
+    AmrPackingMode, AmrRtpConfig, AmrRtpPacket, AmrTocEntry, PacketDecoder, PacketEncoder,
+    pack_amr_rtp,
+};
 
 struct CountingAllocator;
 
@@ -230,4 +233,71 @@ fn g729_zero_alloc_steady_state() {
         allocs, 0,
         "expected 0 allocations for G.729 steady state, got {allocs}"
     );
+}
+
+#[test]
+fn amr_rtp_framing_zero_alloc_steady_state() {
+    let configs = [
+        AmrRtpConfig::narrowband(AmrPackingMode::OctetAligned),
+        AmrRtpConfig::narrowband(AmrPackingMode::BandwidthEfficient),
+        AmrRtpConfig::wideband(AmrPackingMode::OctetAligned),
+        AmrRtpConfig::wideband(AmrPackingMode::BandwidthEfficient),
+    ];
+    let nb_frame = [0x5Au8; 31];
+    let wb_frame = [0xA5u8; 60];
+    let nb_frames = [
+        (
+            AmrTocEntry {
+                ft: 7,
+                quality_ok: true,
+            },
+            &nb_frame[..],
+        ),
+        (
+            AmrTocEntry {
+                ft: 15,
+                quality_ok: true,
+            },
+            &[][..],
+        ),
+    ];
+    let wb_frames = [
+        (
+            AmrTocEntry {
+                ft: 8,
+                quality_ok: true,
+            },
+            &wb_frame[..],
+        ),
+        (
+            AmrTocEntry {
+                ft: 9,
+                quality_ok: true,
+            },
+            &wb_frame[..5],
+        ),
+    ];
+    let mut pkt = [0u8; 256];
+    let mut out = [0u8; 64];
+
+    for (idx, cfg) in configs.iter().enumerate() {
+        let frames = if idx < 2 {
+            &nb_frames[..]
+        } else {
+            &wb_frames[..]
+        };
+        let allocs = count_allocs(|| {
+            for _ in 0..5_000 {
+                let n = pack_amr_rtp(*cfg, 7, frames, &mut pkt).unwrap();
+                let parsed = AmrRtpPacket::parse(&pkt[..n], *cfg).unwrap();
+                for view in parsed.iter_frames() {
+                    let _ = view.copy_payload(&mut out).unwrap();
+                }
+            }
+        });
+        assert_eq!(
+            allocs, 0,
+            "expected 0 allocations for AMR RTP framing {cfg:?}, got {allocs}"
+        );
+    }
 }

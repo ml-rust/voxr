@@ -35,5 +35,10 @@ pub use opus::{
     OpusApplication, OpusBandwidth, OpusConfig, OpusDecoder, OpusEncoder, OpusMode, OpusSignal,
     OpusToc, opus_packet_has_lbrr,
 };
+#[cfg(feature = "rtp-framing")]
+pub use rtp::{
+    AmrBand, AmrFrameIter, AmrFrameView, AmrPackingMode, AmrRtpConfig, AmrRtpPacket, AmrTocEntry,
+    MAX_AMR_FRAMES_PER_PACKET, pack_amr_rtp,
+};
 pub use sample::{f32_slice_to_i16, f32_to_i16, i16_slice_to_f32, i16_to_f32};
 pub use traits::{CodecId, CodecInfo, DecodeOutput, EncodeOutput, PacketDecoder, PacketEncoder};
