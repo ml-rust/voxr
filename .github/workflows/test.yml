@@ -15,7 +15,7 @@
 #   lint     — rustfmt, docs.rs-feature docs, shellcheck
 #   clippy   — `-D warnings` on every feature set in scripts/ci/clippy.sh, per crate
 #   test     — the test suites with every non-CUDA feature
-#   msrv     — the MSRV from crates/voxr/Cargo.toml
+#   msrv     — the MSRV declared in crates/*/Cargo.toml
 #   audit    — cargo-deny: advisories, licences, sources, banned crates
 #
 # No job installs a CUDA toolkit. `cuda` stays out of every feature set.
@@ -35,7 +35,8 @@ env:
   RUST_BACKTRACE: 1
   # The features docs.rs builds, per crate. Kept in step with each crate's
   # `[package.metadata.docs.rs]`.
-  VOXR_DOCS_FEATURES: decode,misaki,spacy-tokenizer,spacy-tagger,tts,kokoro,voxcpm,whisper,vits,vad,smart-turn,clap,neucodec,corpus,f16
+  VOXR_DOCS_FEATURES: decode,misaki,spacy-tokenizer,spacy-tagger,tts,kokoro,voxcpm,whisper,vits,vad,smart-turn,clap,neucodec,corpus,f16,codec
+  CODEC_DOCS_FEATURES: std,resample-stream
   NARRATE_DOCS_FEATURES: whisper,stretch,kokoro,vits,voxcpm
 
 jobs:
@@ -65,6 +66,11 @@ jobs:
         env:
           RUSTDOCFLAGS: -D warnings
 
+      - name: Build docs (voxr-codec, docs.rs features)
+        run: cargo doc -p voxr-codec --no-deps --features "$CODEC_DOCS_FEATURES"
+        env:
+          RUSTDOCFLAGS: -D warnings
+
       - name: Build docs (voxr-narrate, docs.rs features)
         run: cargo doc -p voxr-narrate --no-deps --features "$NARRATE_DOCS_FEATURES"
         env:
@@ -82,7 +88,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        crate: [voxr, voxr-narrate]
+        crate: [voxr, voxr-codec, voxr-narrate]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -112,7 +118,9 @@ jobs:
       matrix:
         include:
           - crate: voxr
-            features: decode,misaki,spacy-tokenizer,spacy-tagger,tts,kokoro,voxcpm,whisper,vits,vad,smart-turn,clap,neucodec,corpus,f16
+            features: decode,misaki,spacy-tokenizer,spacy-tagger,tts,kokoro,voxcpm,whisper,vits,vad,smart-turn,clap,neucodec,corpus,f16,codec
+          - crate: voxr-codec
+            features: all-p0,g729,amr-nb,amr-wb
           - crate: voxr-narrate
             features: whisper,stretch,kokoro,vits,voxcpm
     steps:
@@ -144,7 +152,7 @@ jobs:
 
   # ─────────────────────────────────────────────────────────────────────────
   # The MSRV comes from `package.rust-version`, so the published contract and
-  # this job cannot drift apart. Both crates declare the same one. It is read
+  # this job cannot drift apart. All three crates declare the same one. It is read
   # with grep: the toolchain `cargo metadata` would run on is the one this job
   # is choosing.
   msrv:
@@ -158,9 +166,10 @@ jobs:
         run: |
           set -euo pipefail
           VOXR=$(grep -m1 '^rust-version = ' crates/voxr/Cargo.toml | sed 's/.*"\(.*\)"/\1/')
+          CODEC=$(grep -m1 '^rust-version = ' crates/voxr-codec/Cargo.toml | sed 's/.*"\(.*\)"/\1/')
           NARRATE=$(grep -m1 '^rust-version = ' crates/voxr-narrate/Cargo.toml | sed 's/.*"\(.*\)"/\1/')
-          if [[ -z "$VOXR" || "$VOXR" != "$NARRATE" ]]; then
-            echo "::error::rust-version is missing or differs: voxr '$VOXR', voxr-narrate '$NARRATE'"
+          if [[ -z "$VOXR" || "$VOXR" != "$CODEC" || "$VOXR" != "$NARRATE" ]]; then
+            echo "::error::rust-version is missing or differs: voxr '$VOXR', voxr-codec '$CODEC', voxr-narrate '$NARRATE'"
             exit 1
           fi
           echo "Declared MSRV: $VOXR"
@@ -178,6 +187,12 @@ jobs:
       # Library targets only. Dev-dependencies are not part of the contract.
       - name: Check MSRV (voxr, every non-CUDA feature)
         run: cargo check -p voxr --lib --features "$VOXR_DOCS_FEATURES"
+
+      - name: Check MSRV (voxr-codec, no_std + docs.rs features)
+        run: |
+          cargo check -p voxr-codec --no-default-features --lib
+          cargo check -p voxr-codec --no-default-features --lib --features resample-stream
+          cargo check -p voxr-codec --lib --features "$CODEC_DOCS_FEATURES"
 
       - name: Check MSRV (voxr-narrate, every non-CUDA feature)
         run: cargo check -p voxr-narrate --lib --features "$NARRATE_DOCS_FEATURES"
