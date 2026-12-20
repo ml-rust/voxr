@@ -22,6 +22,7 @@ case "$crate" in
             ""
             "codec"
             "codec-voip"
+            "mux-opus"
             "decode"
             "spacy-tokenizer"
             "misaki"
@@ -32,7 +33,7 @@ case "$crate" in
             "clap"
             "neucodec"
             "corpus"
-            "decode,misaki,spacy-tokenizer,spacy-tagger,tts,kokoro,voxcpm,whisper,vits,vad,clap,neucodec,corpus,f16,codec"
+            "decode,misaki,spacy-tokenizer,spacy-tagger,tts,kokoro,voxcpm,whisper,vits,vad,clap,neucodec,corpus,f16,codec,mux-opus"
         )
         ;;
     voxr-codec)
