@@ -48,7 +48,7 @@ pub fn encode_flac_pcm16_multichannel(
                 reason: format!("non-finite sample value {s}"),
             });
         }
-        values.push(pcm16(s));
+        values.push(crate::wav::encode::f32_to_pcm16(s));
     }
     encode_flac_pcm16_values_unchecked(&values, sample_rate, channels)
 }
@@ -73,11 +73,6 @@ pub fn encode_flac_pcm16_values_multichannel(
 ) -> Result<Vec<u8>> {
     validate_params(values.len(), sample_rate, channels)?;
     encode_flac_pcm16_values_unchecked(values, sample_rate, channels)
-}
-
-/// Scale and clip one `f32` sample to signed 16-bit PCM, matching `voxr::wav::encode`.
-fn pcm16(s: f32) -> i16 {
-    (s.clamp(-1.0, 1.0) * i16::MAX as f32).round() as i16
 }
 
 fn validate_params(len: usize, sample_rate: u32, channels: u16) -> Result<()> {
@@ -374,12 +369,15 @@ fn sample_rate_code(sample_rate: u32) -> (u8, SampleRateExtra) {
     }
 }
 
-#[derive(Clone)]
+const MAX_PARTITIONS: usize = 1 << MAX_PARTITION_ORDER;
+
+#[derive(Clone, Copy)]
 struct FixedPlan {
     order: usize,
     rice2: bool,
     partition_order: usize,
-    params: Vec<u8>,
+    part_count: usize,
+    params: [u8; MAX_PARTITIONS],
     bits: u64,
 }
 
@@ -429,7 +427,7 @@ fn encode_subframe(writer: &mut BitWriter, samples: &[i64], bps: u8) {
         let part_len = n / parts;
         let param_bits = if plan.rice2 { 5 } else { 4 };
         let mut res_idx = 0usize;
-        for (p_idx, &k) in plan.params.iter().enumerate() {
+        for (p_idx, &k) in plan.params[..plan.part_count].iter().enumerate() {
             let count = if p_idx == 0 {
                 part_len - plan.order
             } else {
@@ -511,10 +509,10 @@ fn find_best_fixed_plan(order: usize, n: usize, bps: u8, residuals: &[i64]) -> O
 
         for &(rice2, max_k, param_bits) in &[(false, 14u8, 4u64), (true, 30u8, 5u64)] {
             let mut total_bits = 8u64 + (order as u64) * u64::from(bps) + 2 + 4;
-            let mut params = Vec::with_capacity(parts);
+            let mut params = [0u8; MAX_PARTITIONS];
             let mut res_idx = 0usize;
 
-            for p_idx in 0..parts {
+            for (p_idx, param) in params[..parts].iter_mut().enumerate() {
                 let count = if p_idx == 0 {
                     part_len - order
                 } else {
@@ -522,7 +520,7 @@ fn find_best_fixed_plan(order: usize, n: usize, bps: u8, residuals: &[i64]) -> O
                 };
                 let slice = &residuals[res_idx..res_idx + count];
                 let (k, part_bits) = best_rice_param(slice, max_k, param_bits);
-                params.push(k);
+                *param = k;
                 total_bits = total_bits.saturating_add(part_bits);
                 res_idx += count;
             }
@@ -536,6 +534,7 @@ fn find_best_fixed_plan(order: usize, n: usize, bps: u8, residuals: &[i64]) -> O
                     order,
                     rice2,
                     partition_order: p_order,
+                    part_count: parts,
                     params,
                     bits: total_bits,
                 });

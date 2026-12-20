@@ -77,7 +77,7 @@ pub fn encode_wav_pcm16_multichannel(
         hound::WavWriter::new(&mut cursor, spec).map_err(|e| write_error(&what(), e))?;
     for &s in samples {
         writer
-            .write_sample(pcm16(s))
+            .write_sample(f32_to_pcm16(s))
             .map_err(|e| write_error(&what(), e))?;
     }
     writer.finalize().map_err(|e| write_error(&what(), e))?;
@@ -97,14 +97,14 @@ fn write_error(what: &str, err: hound::Error) -> Error {
 
 /// One sample as clipped signed 16-bit PCM, scaled by `i16::MAX` so `-1.0`
 /// and `1.0` map to symmetric codes.
-fn pcm16(s: f32) -> i16 {
+pub(crate) fn f32_to_pcm16(s: f32) -> i16 {
     (s.clamp(-1.0, 1.0) * i16::MAX as f32).round() as i16
 }
 
 /// Append `samples` as clipped little-endian signed 16-bit PCM.
 fn write_pcm16(out: &mut Vec<u8>, samples: &[f32]) {
     for &s in samples {
-        out.extend_from_slice(&pcm16(s).to_le_bytes());
+        out.extend_from_slice(&f32_to_pcm16(s).to_le_bytes());
     }
 }
 
