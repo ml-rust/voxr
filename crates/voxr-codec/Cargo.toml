@@ -76,3 +76,7 @@ required-features = ["amr-wb"]
 [[test]]
 name = "zero_alloc"
 required-features = ["resample-stream", "g711", "g722", "opus", "cng", "g729", "rtp-framing", "amr-nb", "amr-wb"]
+
+[[example]]
+name = "codec_bench"
+required-features = ["std", "all-p0", "g729", "amr-nb", "amr-wb"]
