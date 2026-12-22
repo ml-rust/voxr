@@ -9,6 +9,7 @@ Each release must have a non-empty section here before it can be tagged — `.gi
 ### Fixed
 
 - `Cargo.lock` lists the workspace crates at their current versions, so `cargo build --locked` works from a checkout.
+- Example run commands name features that exist. They named a removed `audio` feature, which cargo refuses.
 
 ## [0.14.0] - 2026-12-20
 

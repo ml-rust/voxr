@@ -2,7 +2,7 @@
 //! the 8-layer NoPE config) against the Python model's own output.
 //!
 //! ```text
-//! cargo run --release --features audio,f16 --example voxcpm_residual_lm_check -- CKPT_DIR FIXTURE_DIR
+//! cargo run --release --features voxcpm --example voxcpm_residual_lm_check -- CKPT_DIR FIXTURE_DIR
 //! ```
 //!
 //! `CKPT_DIR` is the VoxCPM2 checkpoint (`config.json` + `model.safetensors`).

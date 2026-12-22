@@ -1,7 +1,7 @@
 //! Score ASR hypotheses against a reference transcript set, per group and overall.
 //!
 //! ```text
-//! cargo run --release --features audio --example score_asr -- \
+//! cargo run --release --example score_asr -- \
 //!     --references REFERENCES.tsv --hypotheses HYPOTHESES.tsv \
 //!     [--text-column text] [--group-column NAME] [--cer]
 //! ```

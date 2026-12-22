@@ -3,7 +3,7 @@
 //! `tokenizer.tokenize(text)` -> `convert_tokens_to_ids(tokens)` path.
 //!
 //! ```text
-//! cargo run --release --features audio,f16 --example voxcpm_tokenizer_check -- CKPT_DIR FIXTURE_DIR
+//! cargo run --release --features voxcpm --example voxcpm_tokenizer_check -- CKPT_DIR FIXTURE_DIR
 //! ```
 //!
 //! `CKPT_DIR` is the VoxCPM2 checkpoint (`tokenizer.json` at its root).

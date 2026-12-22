@@ -3,7 +3,7 @@
 //! `crates/voxr/tests/tools/voxcpm/voxcpm_clone.py`.
 //!
 //! ```text
-//! cargo run --release --features audio,f16 --example voxcpm_clone -- \
+//! cargo run --release --features voxcpm --example voxcpm_clone -- \
 //!     (--ckpt CKPT_DIR | --gguf MODEL.gguf | --tcf MODEL.tcf) \
 //!     [--config config.json] \
 //!     [--audiovae audiovae.pth] \
@@ -109,7 +109,7 @@
 //! # Sweep mode: `--prompts FILE.tsv --out-dir DIR [--jsonl FILE]`
 //!
 //! ```text
-//! cargo run --release --features audio,f16,cuda --example voxcpm_clone -- \
+//! cargo run --release --features voxcpm,cuda --example voxcpm_clone -- \
 //!     --tcf MODEL.tcf --config config.json --audiovae audiovae.pth \
 //!     --ref REF.wav --prompts heldout_prompts.tsv --out-dir renders/ \
 //!     --jsonl renders/results.jsonl --device cuda

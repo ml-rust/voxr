@@ -1,7 +1,7 @@
 //! Per-tensor task-sensitivity measurement for a VoxCPM2 checkpoint.
 //!
 //! ```text
-//! cargo run --release --features audio,f16 --example voxcpm_sensitivity -- \
+//! cargo run --release --features voxcpm --example voxcpm_sensitivity -- \
 //!     --ckpt CKPT_DIR --audiovae audiovae.safetensors --manifest FILE.tsv \
 //!     [--device cpu|cuda] [--encoding Q4_K,Q6_K,Q4AS32D_T64] [--eval-rows 4] \
 //!     [--max-patches 38] [--lambda-stop 1.0] [--reference-bpw 16] \

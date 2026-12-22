@@ -1,7 +1,7 @@
 //! Measure how faithfully TCF and GGUF reconstruct the same BF16 checkpoint.
 //!
 //! ```text
-//! cargo run --release --features audio,f16 --example voxcpm_quant_error_check -- \
+//! cargo run --release --features voxcpm --example voxcpm_quant_error_check -- \
 //!     SOURCE_DIR MODEL.gguf MODEL.tcf [--top 10]
 //! ```
 //!
