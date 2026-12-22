@@ -1,7 +1,7 @@
 //! End-to-end LoRA fine-tune of VoxCPM2 on real `(text, wav)` pairs.
 //!
 //! ```text
-//! cargo run --release --features audio,f16 --example voxcpm_finetune -- \
+//! cargo run --release --features voxcpm --example voxcpm_finetune -- \
 //!     (--ckpt CKPT_DIR | --gguf MODEL.gguf | --tcf MODEL.tcf) \
 //!     [--config config.json] \
 //!     [--audiovae audiovae.pth] --manifest FILE.tsv \

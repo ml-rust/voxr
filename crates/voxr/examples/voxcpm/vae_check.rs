@@ -1,7 +1,7 @@
 //! Verify the ported VoxCPM2 AudioVAE against the Python model's own output.
 //!
 //! ```text
-//! cargo run --release --features audio --example voxcpm_vae_check -- DIR
+//! cargo run --release --features voxcpm --example voxcpm_vae_check -- DIR
 //! ```
 //!
 //! `DIR` holds `audiovae.safetensors` — the fixture generator's converted

@@ -2,7 +2,7 @@
 //! the Python model's own trajectory.
 //!
 //! ```text
-//! cargo run --release --features audio,f16 --example voxcpm_cfm_check -- CKPT_DIR FIXTURE_DIR
+//! cargo run --release --features voxcpm --example voxcpm_cfm_check -- CKPT_DIR FIXTURE_DIR
 //! ```
 //!
 //! `CKPT_DIR` is the VoxCPM2 checkpoint (`config.json` + `model.safetensors`).

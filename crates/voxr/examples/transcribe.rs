@@ -1,7 +1,7 @@
 //! Transcribe an audio file with Whisper, in pure Rust.
 //!
 //! ```text
-//! cargo run --release --features audio --example transcribe -- \
+//! cargo run --release --features whisper --example transcribe -- \
 //!     --model WHISPER_DIR --audio FILE [--audio FILE ...] [--audio-dir DIR] \
 //!     [--device cuda] [--language ms] [--translate]
 //! ```
