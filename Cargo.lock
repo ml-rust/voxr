@@ -1271,6 +1271,9 @@ name = "opus-rs"
 version = "0.1.42"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "bafbcaf2ed381cdf68ced4ed8d16517de90ffd7424e36f0b9e45d67fbe30b1f9"
+dependencies = [
+ "libm",
+]
 
 [[package]]
 name = "ordered-float"
@@ -2442,7 +2445,7 @@ dependencies = [
 
 [[package]]
 name = "voxr"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "biquad",
  "boostr",
@@ -2465,11 +2468,19 @@ dependencies = [
  "unicode-general-category",
  "unicode-normalization",
  "uroman",
+ "voxr-codec",
+]
+
+[[package]]
+name = "voxr-codec"
+version = "0.14.0"
+dependencies = [
+ "opus-rs",
 ]
 
 [[package]]
 name = "voxr-narrate"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "biquad",
  "boostr",
