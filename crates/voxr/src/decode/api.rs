@@ -5,6 +5,7 @@ use std::path::Path;
 
 use symphonia::core::io::MediaSourceStream;
 
+use super::cut_short::refuse_cut_short_wav;
 use super::frames::IntScale;
 use super::stream::{bad, decode_stream};
 use super::telephony;
@@ -25,8 +26,10 @@ use crate::wav::decode::WavData;
 /// AAC whose core rate can carry SBR (HE-AAC) outside an MP4 track that rules
 /// it out, Opus past two channels, or a rate or channel change mid-stream.
 /// Returns [`Error::InvalidArgument`](crate::Error::InvalidArgument) when a
-/// packet does not read or every packet fails to decode.
+/// packet does not read, every packet fails to decode, or a WAV file ends
+/// before its `data` chunk does.
 pub fn decode_audio(bytes: &[u8], hint: Option<&str>) -> Result<WavData> {
+    refuse_cut_short_wav(&mut Cursor::new(bytes), bytes)?;
     decode_bytes(bytes, hint, IntScale::FullScale)
 }
 
@@ -37,6 +40,9 @@ pub fn decode_audio(bytes: &[u8], hint: Option<&str>) -> Result<WavData> {
 /// [`decode_audio`] divides by the positive full scale instead, which
 /// [`crate::encode_wav_pcm16`] inverts exactly. The two differ by
 /// `1 / 2^(b - 1)` of each sample.
+///
+/// Like ffmpeg, this plays a WAV file that is cut short up to its end, where
+/// [`decode_audio`] returns an error.
 pub fn decode_audio_like_ffmpeg(bytes: &[u8], hint: Option<&str>) -> Result<WavData> {
     decode_bytes(bytes, hint, IntScale::Ffmpeg)
 }
@@ -98,6 +104,7 @@ pub fn decode_audio_file_mono_at(path: &Path, target_rate: u32) -> Result<Vec<f3
         })??;
         return to_mono_at_rate(&data, target_rate);
     }
+    refuse_cut_short_wav(&mut file, &magic[..head])?;
     let trims = Trims::of(&mut file, &magic[..head], hint);
     let mss = MediaSourceStream::new(Box::new(open()?), Default::default());
     let data = decode_stream(mss, hint, trims, IntScale::FullScale)?;

@@ -6,6 +6,7 @@
 //! priming and padding trimmed.
 
 mod api;
+mod cut_short;
 mod frames;
 mod layout;
 mod opus;
