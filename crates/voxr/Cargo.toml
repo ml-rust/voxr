@@ -238,6 +238,10 @@ name = "opus_encode"
 required-features = ["codec-opus", "decode"]
 
 [[test]]
+name = "ogg_joined"
+required-features = ["codec-opus", "decode"]
+
+[[test]]
 name = "opus_mux"
 required-features = ["mux-opus", "decode"]
 
