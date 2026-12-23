@@ -175,7 +175,9 @@ pub struct VadStreamOptions {
     /// Minimum speech duration (excluding pre-roll and closing hangover
     /// silence). Segments shorter than this emit
     /// [`VadStreamEvent::SpeechCancel`] instead of
-    /// [`VadStreamEvent::SpeechEnd`].
+    /// [`VadStreamEvent::SpeechEnd`]. The rest of an utterance split at
+    /// [`max_speech_ms`](Self::max_speech_ms) is speech already confirmed, so
+    /// it ends in [`VadStreamEvent::SpeechEnd`] however short it is.
     pub min_speech_ms: u32,
     /// Optional hard cap on emitted segment duration (ms). Reaching the cap
     /// emits [`VadStreamEvent::SpeechEnd`] and starts the next segment at the
@@ -381,6 +383,8 @@ pub struct VadStreamSegmenter {
     segment_start_sample: usize,
     segment_pre_roll_samples: usize,
     trailing_silence_samples: usize,
+    /// The active segment is the rest of an utterance split at the cap.
+    continues_split: bool,
 }
 
 impl VadStreamSegmenter {
@@ -425,7 +429,14 @@ impl VadStreamSegmenter {
             segment_start_sample: 0,
             segment_pre_roll_samples: 0,
             trailing_silence_samples: 0,
+            continues_split: false,
         })
+    }
+
+    /// Whether a segment of `speech` samples is too short to be an utterance.
+    /// The rest of a split one is too short only when it holds no speech.
+    fn is_too_short(&self, speech: usize) -> bool {
+        speech < self.min_speech_samples && !(self.continues_split && speech > 0)
     }
 
     /// Feed one chunk and its speech probability into the state machine.
@@ -468,6 +479,7 @@ impl VadStreamSegmenter {
                     self.speech_buf.clear();
                     self.speech_buf.extend_from_slice(&start_audio);
                     self.in_speech = true;
+                    self.continues_split = false;
 
                     return Ok(VadStreamEvent::SpeechStart {
                         prob,
@@ -511,7 +523,7 @@ impl VadStreamSegmenter {
             self.segment_pre_roll_samples = 0;
             self.trailing_silence_samples = 0;
 
-            if speech_duration < self.min_speech_samples {
+            if self.is_too_short(speech_duration) {
                 // Keep recent non-emitted audio in pre_roll for the next onset.
                 self.pre_roll.push_slice(&self.speech_buf);
                 self.speech_buf.clear();
@@ -545,6 +557,7 @@ impl VadStreamSegmenter {
             self.trailing_silence_samples =
                 self.trailing_silence_samples.min(self.speech_buf.len());
             self.in_speech = true;
+            self.continues_split = true;
 
             return Ok(VadStreamEvent::SpeechEnd {
                 audio,
@@ -584,7 +597,7 @@ impl VadStreamSegmenter {
             .saturating_sub(pre_roll_len)
             .saturating_sub(trailing_silence);
 
-        if speech_duration < self.min_speech_samples {
+        if self.is_too_short(speech_duration) {
             self.speech_buf.clear();
             return Some(VadStreamEvent::SpeechCancel {
                 duration_samples: speech_duration,
@@ -612,6 +625,7 @@ impl VadStreamSegmenter {
         self.segment_start_sample = 0;
         self.segment_pre_roll_samples = 0;
         self.trailing_silence_samples = 0;
+        self.continues_split = false;
     }
 
     /// Whether a speech segment is currently active.
@@ -1049,6 +1063,50 @@ mod tests {
             }
         );
         assert!(!seg.is_in_speech());
+    }
+
+    #[test]
+    fn the_rest_of_a_split_utterance_is_kept_however_short() {
+        // 1000 Hz, 100 samples/chunk. A 700 ms utterance splits at 600 ms and
+        // leaves 100 ms, which is under min_speech_ms.
+        let opts = VadStreamOptions {
+            threshold: 0.5,
+            neg_threshold: Some(0.3),
+            onset_frames: 1,
+            pre_roll_ms: 0,
+            hangover_silence_ms: 200,
+            min_speech_ms: 250,
+            max_speech_ms: Some(600),
+        };
+        let speak = || {
+            let mut seg = VadStreamSegmenter::new(1000, 100, opts).expect("segmenter");
+            for i in 0..7 {
+                seg.push(0.9, &ramp_chunk(i * 100, 100)).unwrap();
+            }
+            seg
+        };
+
+        // Closed by silence.
+        let mut seg = speak();
+        seg.push(0.1, &ramp_chunk(700, 100)).unwrap();
+        assert_eq!(
+            seg.push(0.1, &ramp_chunk(800, 100)).unwrap(),
+            VadStreamEvent::SpeechEnd {
+                audio: ramp_chunk(600, 300),
+                start_sample: 600,
+                end_sample: 900,
+            }
+        );
+
+        // Closed by the end of the stream.
+        assert_eq!(
+            speak().flush(),
+            Some(VadStreamEvent::SpeechEnd {
+                audio: ramp_chunk(600, 100),
+                start_sample: 600,
+                end_sample: 700,
+            })
+        );
     }
 
     #[test]
