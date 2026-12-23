@@ -22,7 +22,7 @@ use symphonia::core::codecs::audio::{AudioCodecParameters, AudioDecoderOptions};
 use symphonia::core::codecs::registry::CodecRegistry;
 use symphonia::core::errors::Error as SymphoniaError;
 use symphonia::core::formats::probe::Hint;
-use symphonia::core::formats::{FormatOptions, Track, TrackType};
+use symphonia::core::formats::{FormatOptions, FormatReader, Track, TrackType};
 use symphonia::core::io::MediaSourceStream;
 use symphonia::core::meta::MetadataOptions;
 
@@ -83,7 +83,9 @@ fn decodable(track: &Track) -> Option<(&Track, AudioCodecParameters)> {
 }
 
 /// The first audio track of `mss` decoded to interleaved `f32` at its own
-/// rate, trimmed by `trims` as ffmpeg trims it.
+/// rate, trimmed by `trims` as ffmpeg trims it. An Ogg file can join several
+/// streams end to end: each is decoded and trimmed on its own, and they play
+/// one after the other.
 pub(super) fn decode_stream(
     mss: MediaSourceStream<'_>,
     hint: Option<&str>,
@@ -104,6 +106,43 @@ pub(super) fn decode_stream(
         )
         .map_err(|e| symphonia_error("probing audio format", e))?;
 
+    let mut whole: Option<WavData> = None;
+    loop {
+        let (part, another) = decode_part(format.as_mut(), trims, int_scale)?;
+        if let Some(part) = part {
+            if let Some(whole) = &mut whole {
+                let was = (whole.sample_rate, usize::from(whole.channels));
+                let is = (part.sample_rate, usize::from(part.channels));
+                if was != is {
+                    return Err(spec_change(was, is));
+                }
+                whole.samples.extend_from_slice(&part.samples);
+            } else {
+                whole = Some(part);
+            }
+        }
+        if !another {
+            break;
+        }
+    }
+    whole.ok_or_else(|| bad("decoded audio is empty".to_string()))
+}
+
+/// A refusal of audio that changes its rate or channels from `was` to `is`.
+fn spec_change(was: (u32, usize), is: (u32, usize)) -> Error {
+    unsupported(format!(
+        "the audio changes from {} Hz, {} channel(s) to {} Hz, {} channel(s) mid-stream",
+        was.0, was.1, is.0, is.1
+    ))
+}
+
+/// The stream `format` is at, decoded to its end and trimmed, and whether
+/// another one follows it. `None` when it holds no audio.
+fn decode_part(
+    format: &mut dyn FormatReader,
+    trims: Trims,
+    int_scale: IntScale,
+) -> Result<(Option<WavData>, bool)> {
     // The default audio track when it decodes, else the first audio track
     // that does: a video file's default track is its picture.
     let (track, codec_params) = format
@@ -156,10 +195,16 @@ pub(super) fn decode_stream(
     // The frames the first decoded packet yields.
     let mut first_packet: Option<usize> = None;
 
+    let mut another = false;
     loop {
         let packet = match format.next_packet() {
             Ok(Some(p)) => p,
-            Ok(None) | Err(SymphoniaError::ResetRequired) => break,
+            Ok(None) => break,
+            // The next stream of a joined file starts, with its own headers.
+            Err(SymphoniaError::ResetRequired) => {
+                another = true;
+                break;
+            }
             // A file cut short mid-packet ends at its last whole packet.
             Err(SymphoniaError::IoError(e)) if e.kind() == std::io::ErrorKind::UnexpectedEof => {
                 break;
@@ -189,10 +234,7 @@ pub(super) fn decode_stream(
                 spec = Some(here);
             }
             Some(s) if s != here => {
-                return Err(unsupported(format!(
-                    "the audio changes from {} Hz, {} channel(s) to {} Hz, {} channel(s) mid-stream",
-                    s.0, s.1, here.0, here.1
-                )));
+                return Err(spec_change(s, here));
             }
             Some(_) => {}
         }
@@ -205,7 +247,7 @@ pub(super) fn decode_stream(
         push_frame(&audio, order, int_scale, 0, audio.frames(), &mut samples);
     }
     let Some((sample_rate, channels)) = spec.filter(|&(rate, ch)| rate > 0 && ch > 0) else {
-        return Err(bad("decoded audio is empty".to_string()));
+        return Ok((None, another));
     };
     let channels_u16 = u16::try_from(channels)
         .map_err(|_| bad(format!("audio file declares {channels} channels, too many")))?;
@@ -239,13 +281,14 @@ pub(super) fn decode_stream(
     samples.drain(..from * channels);
 
     if samples.is_empty() {
-        return Err(bad("decoded audio is empty".to_string()));
+        return Ok((None, another));
     }
 
-    Ok(WavData {
+    let part = WavData {
         samples,
         sample_rate,
         channels: channels_u16,
         layout: layout.and_then(|(mask, _)| mask),
-    })
+    };
+    Ok((Some(part), another))
 }
