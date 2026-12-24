@@ -1056,6 +1056,43 @@ mod tests {
     }
 
     #[test]
+    fn a_decode_that_stops_inside_a_character_still_returns_its_text() {
+        use crate::whisper::TranscribeOptions;
+        use boostr::quant::QuantFormat;
+        use numr::runtime::cpu::{CpuDevice, CpuRuntime};
+
+        let device = CpuDevice::new();
+        let client = CpuRuntime::default_client(&device);
+        let dir = tempfile::tempdir().unwrap();
+        let gguf_path = dir.path().join("tiny-q8_0.gguf");
+        write_synthetic_whisper_gguf(&gguf_path, 64, 2, 51865, 1500, 448, QuantFormat::Q8_0);
+        let mut bundle =
+            WhisperBundle::<CpuRuntime>::from_gguf(&gguf_path, &device).expect("load synthetic");
+
+        // Leave the model one token to say: the first part of a crab.
+        let crab = bundle.tokenizer.encode("\u{1f980}");
+        assert!(crab.len() > 1, "one token holds the whole character");
+        bundle.generation.suppress_tokens = (0..51865).filter(|&id| id != crab[0]).collect();
+        bundle.generation.alignment_heads = Some(vec![(0, 0)]);
+
+        let samples = vec![0.01f32; 1600];
+        let opts = TranscribeOptions {
+            language: Some("en"),
+            max_new_tokens: Some(2),
+            ..Default::default()
+        };
+        let out = bundle
+            .transcribe(&client, &samples, 16_000, &opts)
+            .expect("transcribe");
+        assert_eq!(out.tokens, [crab[0]; 2]);
+        assert!(out.text.contains('\u{fffd}'), "{:?}", out.text);
+        let (with_words, _) = bundle
+            .transcribe_words(&client, &samples, 16_000, &opts)
+            .expect("transcribe with word times");
+        assert_eq!(with_words.text, out.text);
+    }
+
+    #[test]
     fn allowed_languages_pins_restricts_biases_and_rejects_invalid_inputs() {
         use crate::whisper::TranscribeOptions;
         use boostr::quant::QuantFormat;
