@@ -12,6 +12,7 @@ Each release must have a non-empty section here before it can be tagged — `.gi
 - Example run commands name features that exist. They named a removed `audio` feature, which cargo refuses.
 - `decode_audio`, `decode_audio_mono_at` and `decode_audio_file_mono_at` return an error for a WAV file that is cut short. They decoded the part that was there as if it were the whole file. `decode_audio_like_ffmpeg` still plays such a file to its end, as ffmpeg does.
 - Decoding an Ogg file that joins several streams end to end returns all of them. It returned the first one as if it were the whole file.
+- AMR-NB follows 3GPP TS 26.090: recordings from phones and other encoders now decode to speech, and other decoders can play what the encoder writes. Pauses play their background noise at the level sent.
 
 ## [0.14.0] - 2026-12-20
 

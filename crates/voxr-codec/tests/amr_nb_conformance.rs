@@ -20,6 +20,22 @@ const ALL_MODES: [AmrNbMode; 8] = [
 
 const EXPECTED_FRAME_BYTES: [usize; 8] = [13, 14, 16, 18, 20, 21, 27, 32];
 
+/// Least correlation with the input that counts as the same sound.
+const MIN_CORR: f32 = 0.9;
+
+/// A gliding voice with nothing below 300 Hz, where the codec's low-cut filter
+/// moves the phase.
+fn make_voice_i16(frames: usize) -> Vec<i16> {
+    (0..frames * 160)
+        .map(|n| {
+            let t = n as f32 / 8_000.0;
+            let p = 2.0 * PI * 200.0 * t - 20.0 / 3.0 * (2.0 * PI * 3.0 * t).cos();
+            let s = 0.5 * (2.0 * p).sin() + 0.3 * (3.0 * p).sin() + 0.2 * (5.0 * p).sin();
+            (s * 12_000.0 * (0.6 + 0.4 * (2.0 * PI * 4.0 * t).sin())) as i16
+        })
+        .collect()
+}
+
 fn make_speech_like_i16(frames: usize) -> Vec<i16> {
     let total = frames * 160;
     let mut pcm = Vec::with_capacity(total);
@@ -117,7 +133,7 @@ fn codec_info_and_frame_sizes() {
 
 #[test]
 fn roundtrip_all_modes_i16_and_f32() {
-    let pcm_i16 = make_speech_like_i16(30);
+    let pcm_i16 = make_voice_i16(30);
     let pcm_f32: Vec<f32> = pcm_i16.iter().map(|&s| s as f32 / 32_768.0).collect();
 
     for mode in ALL_MODES {
@@ -166,15 +182,102 @@ fn roundtrip_all_modes_i16_and_f32() {
         let ref_rms = rms(tail_ref);
         let dec_rms_i16 = rms(tail_dec_i16);
         let dec_rms_f32 = rms(tail_dec_f32);
+        let corr = best_lag_correlation(tail_ref, tail_dec_i16, 240);
+        assert!(corr > 0.85, "mode {mode:?} correlation: {corr}");
         assert!(
-            dec_rms_i16 > ref_rms * 0.05 && dec_rms_i16 < ref_rms * 4.0,
+            dec_rms_i16 > ref_rms * 0.6 && dec_rms_i16 < ref_rms * 1.3,
             "mode {mode:?} i16 RMS out of range: ref={ref_rms}, dec={dec_rms_i16}"
         );
         assert!(
-            dec_rms_f32 > ref_rms * 0.05 && dec_rms_f32 < ref_rms * 4.0,
+            dec_rms_f32 > ref_rms * 0.6 && dec_rms_f32 < ref_rms * 1.3,
             "mode {mode:?} f32 RMS out of range: ref={ref_rms}, dec={dec_rms_f32}"
         );
     }
+}
+
+/// Streams from the reference encoder: 25 frames of `make_voice_i16` in
+/// each mode, `MR475` first.
+#[test]
+fn decodes_reference_streams() {
+    let amr = include_bytes!("data/amr_nb_reference.amr");
+    let mut packets = &amr[6..];
+    let pcm = make_voice_i16(25);
+
+    for (mode, len) in ALL_MODES.into_iter().zip(EXPECTED_FRAME_BYTES) {
+        let mut dec = AmrNbDecoder::new();
+        let mut decoded = Vec::with_capacity(pcm.len());
+        let mut out = [0_i16; 160];
+        for _ in 0..25 {
+            let (packet, rest) = packets.split_at(len);
+            packets = rest;
+            dec.decode_i16(packet, &mut out).unwrap();
+            decoded.extend_from_slice(&out);
+        }
+        let corr = best_lag_correlation(&pcm[800..], &decoded[800..], 240);
+        assert!(corr > MIN_CORR, "mode {mode:?} correlation: {corr}");
+        let level = rms(&decoded[800..]) / rms(&pcm[800..]);
+        assert!((0.8..1.1).contains(&level), "mode {mode:?} level: {level}");
+    }
+    assert!(packets.is_empty());
+}
+
+/// A SID frame states the level of the background noise. The reference decoder
+/// plays these three at 42, 329 and 2629.
+#[test]
+fn comfort_noise_plays_at_the_level_sent() {
+    for (log_en, expected) in [(28_u8, 42.0_f32), (40, 329.0), (52, 2_629.0)] {
+        // LSF indices 0, 128, 256 and 256, then the level, an update, MR122.
+        let bits = (128_u64 << 29) | (256 << 20) | (256 << 11);
+        let bits = bits | (u64::from(log_en) << 5) | (1 << 4) | (7 << 1);
+        let mut sid = [0x44_u8; 6];
+        sid[1..].copy_from_slice(&bits.to_be_bytes()[3..]);
+        let mut dec = AmrNbDecoder::new();
+        let mut heard = Vec::new();
+        let mut out = [0_i16; 160];
+        for n in 0..50 {
+            let packet = if n % 8 == 0 { &sid[..] } else { &[0x7C] };
+            dec.decode_i16(packet, &mut out).unwrap();
+            heard.extend_from_slice(&out);
+        }
+        let level = rms(&heard[1_600..]) / expected;
+        assert!((0.8..1.25).contains(&level), "log_en {log_en}: {level}");
+    }
+}
+
+/// Background noise is as loud after DTX as before it, and so is a voice after
+/// the pause.
+#[test]
+fn dtx_keeps_the_background_level() {
+    let mut seed = 1_u32;
+    let mut pcm: Vec<i16> = (0..160 * 100)
+        .map(|_| {
+            seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+            ((seed >> 16) % 61) as i16 - 30
+        })
+        .collect();
+    let voice = make_voice_i16(25);
+    pcm.extend_from_slice(&voice);
+
+    let mut enc = AmrNbEncoder::new(AmrNbConfig {
+        mode: AmrNbMode::Mr122,
+        dtx: true,
+    });
+    let mut dec = AmrNbDecoder::new();
+    let mut pkt = [0_u8; 32];
+    let mut out = [0_i16; 160];
+    let mut heard = Vec::new();
+    let mut quiet_frames = 0;
+    for frame in pcm.as_chunks::<160>().0 {
+        let e = enc.encode_i16(frame, &mut pkt).unwrap();
+        quiet_frames += usize::from(e.is_dtx);
+        dec.decode_i16(&pkt[..e.bytes_written], &mut out).unwrap();
+        heard.extend_from_slice(&out);
+    }
+    assert!(quiet_frames > 80);
+    let noise = rms(&heard[3_200..16_000]) / rms(&pcm[3_200..16_000]);
+    assert!((0.7..1.3).contains(&noise), "noise level: {noise}");
+    let corr = best_lag_correlation(&voice[800..], &heard[16_800..], 240);
+    assert!(corr > MIN_CORR, "voice after the pause: {corr}");
 }
 
 #[test]
@@ -409,5 +512,45 @@ fn adversarial_random_byte_sweep() {
         }
         let len = iter % buf.len();
         let _ = dec.decode_i16(&buf[..len], &mut out);
+    }
+}
+
+/// Good frames sound right again soon after a burst of damaged ones.
+#[test]
+fn recovers_after_damaged_frames() {
+    let mut encoder = AmrNbEncoder::new(AmrNbConfig {
+        mode: AmrNbMode::Mr122,
+        dtx: false,
+    });
+    let frames: Vec<Vec<u8>> = (0..60 * 160)
+        .map(|i| (9_000.0 * (i as f32 * 0.345_575).sin()) as i16)
+        .collect::<Vec<_>>()
+        .as_chunks::<160>()
+        .0
+        .iter()
+        .map(|pcm| {
+            let mut packet = [0u8; 40];
+            let info = encoder.encode_i16(&pcm[..], &mut packet).unwrap();
+            packet[..info.bytes_written].to_vec()
+        })
+        .collect();
+
+    let mut seed = 1u32;
+    for burst in 0..50 {
+        let mut decoder = AmrNbDecoder::new();
+        let mut out = [0i16; 160];
+        for frame in &frames[..30] {
+            let mut damaged = frame.clone();
+            for byte in &mut damaged[1..] {
+                seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+                *byte = (seed >> 16) as u8;
+            }
+            decoder.decode_i16(&damaged, &mut out).unwrap();
+        }
+        for frame in &frames[30..] {
+            decoder.decode_i16(frame, &mut out).unwrap();
+        }
+        let level = rms(&out) / 32_768.0;
+        assert!((0.1..0.4).contains(&level), "burst {burst} level: {level}");
     }
 }

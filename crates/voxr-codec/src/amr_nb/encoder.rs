@@ -2,10 +2,13 @@
 //! (`MR475`..`MR122`) and DTX/SID comfort-noise emission.
 
 use crate::amr_nb::bitstream::{SidParams, UnpackedFrame};
-use crate::amr_nb::decoder::{decode_fixed_vector, decode_pitch_lag, interp_pitch_vector};
+use crate::amr_nb::decoder::{
+    decode_7bit_pulses, decode_fixed_vector, decode_pitch_lag, energy_history_after_sid,
+    interp_pitch_vector, sharpening,
+};
 use crate::amr_nb::lsp::{
-    abs_f32, az_to_lsp, encode_lsf_3, encode_lsf_5, exp2_f32, interpolate_lsp, log2_f32,
-    lsf_to_lsp, lsp_to_az, lsp_to_lsf,
+    abs_f32, az_to_lsp, decode_lsf_sid, encode_lsf_3, encode_lsf_5, encode_lsf_sid, exp2_f32,
+    interpolate_lsp, log2_f32, lsf_to_lsp, lsp_to_az, lsp_to_lsf,
 };
 use crate::amr_nb::tables::{
     CN_LSP_INIT, ENERGY_MEAN, ENERGY_PRED_FAC, FRAME_SIZE, GAINS_HIGH, GAINS_LOW, GAINS_MR475,
@@ -18,6 +21,7 @@ const EXC_OFFSET: usize = 195;
 const EXC_BUF_LEN: usize = EXC_OFFSET + FRAME_SIZE + 10;
 const Q14_INV: f32 = 1.0 / 16_384.0;
 const Q12_INV: f32 = 1.0 / 4_096.0;
+const Q11_INV: f32 = 1.0 / 2_048.0;
 const WIN_INV: f32 = 1.0 / 32_768.0;
 const PITCH_GAIN_MAX: f32 = 0.98;
 const DTX_HANGOVER_FRAMES: u8 = 7;
@@ -41,6 +45,8 @@ pub(crate) struct AmrNbEncCore {
     hpf_x: [f32; 2],
     hpf_y: [f32; 2],
     past_qua_en: [f32; 4],
+    /// Pitch sharpening of the next subframe's fixed vector.
+    sharp: f32,
     prev_pitch_int: usize,
     noise_floor_en: f32,
     hangover: u8,
@@ -54,6 +60,20 @@ impl Default for AmrNbEncCore {
     }
 }
 
+/// Index of the scalar pitch gain closest to `gain` (MR795 / MR122).
+fn nearest_pitch_gain(gain: f32) -> usize {
+    let mut best = 0usize;
+    let mut best_err = f32::MAX;
+    for (i, &val) in QUA_GAIN_PIT.iter().enumerate() {
+        let err = abs_f32(val as f32 * Q14_INV - gain);
+        if err < best_err {
+            best_err = err;
+            best = i;
+        }
+    }
+    best
+}
+
 impl AmrNbEncCore {
     pub(crate) fn new() -> Self {
         let mut core = Self {
@@ -65,6 +85,7 @@ impl AmrNbEncCore {
             hpf_x: [0.0; 2],
             hpf_y: [0.0; 2],
             past_qua_en: [-14.0; 4],
+            sharp: 0.0,
             prev_pitch_int: 40,
             noise_floor_en: 500.0,
             hangover: 0,
@@ -81,7 +102,7 @@ impl AmrNbEncCore {
 
     fn preprocess_hpf(&mut self, pcm: &[i16; FRAME_SIZE], out: &mut [f32; FRAME_SIZE]) {
         for (dst, &src) in out.iter_mut().zip(pcm.iter()) {
-            let x0 = src as f32;
+            let x0 = 0.5 * src as f32;
             let y0 = 0.939_805_8
                 * (x0 + HIGHPASS_ZEROS[0] * self.hpf_x[0] + HIGHPASS_ZEROS[1] * self.hpf_x[1])
                 - HIGHPASS_POLES[0] * self.hpf_y[0]
@@ -177,57 +198,6 @@ impl AmrNbEncCore {
         best_lag
     }
 
-    fn encode_pitch_lag(
-        &self,
-        ft: u8,
-        sf: usize,
-        target_int: usize,
-        prev_int: usize,
-        best_frac: usize,
-    ) -> u16 {
-        let lag = target_int.clamp(PITCH_LAG_MIN, PITCH_LAG_MAX) as i32;
-        if ft == 7 {
-            if sf == 0 || sf == 2 {
-                if lag <= 94 {
-                    let frac = (best_frac as i32).clamp(0, 5);
-                    ((lag * 6 + frac) - 105).clamp(0, 462) as u16
-                } else {
-                    (lag + 368).clamp(463, 511) as u16
-                }
-            } else {
-                let t0_min = (prev_int as i32 - 5).clamp(18, 134);
-                let frac = (best_frac as i32).clamp(0, 5);
-                ((lag * 6 + frac) - t0_min * 6 + 3).clamp(0, 63) as u16
-            }
-        } else if sf == 0 || (sf == 2 && ft >= 2) {
-            if lag <= 85 {
-                let frac3 = (best_frac as i32 / 2).clamp(0, 2);
-                ((lag * 3 + frac3) - 59).clamp(0, 196) as u16
-            } else {
-                (lag + 112).clamp(197, 255) as u16
-            }
-        } else if ft == 5 {
-            let t0_min = (prev_int as i32 - 10).clamp(PITCH_LAG_MIN as i32, 124);
-            let frac3 = (best_frac as i32 / 2).clamp(0, 2);
-            ((lag * 3 + frac3) - t0_min * 3 + 2).clamp(0, 63) as u16
-        } else if ft == 4 || ft == 6 {
-            let t0_min = (prev_int as i32 - 5).clamp(PITCH_LAG_MIN as i32, 134);
-            let frac3 = (best_frac as i32 / 2).clamp(0, 2);
-            ((lag * 3 + frac3) - t0_min * 3 + 2).clamp(0, 31) as u16
-        } else {
-            let t0_min = (prev_int as i32 - 5).clamp(PITCH_LAG_MIN as i32, 134);
-            let d = lag - t0_min;
-            if d <= 3 {
-                d.clamp(0, 3) as u16
-            } else if d <= 6 {
-                let frac3 = (best_frac as i32 / 2).clamp(0, 2);
-                (4 + (d - 4) * 3 + frac3).clamp(4, 11) as u16
-            } else {
-                (12 + (d - 7)).clamp(12, 15) as u16
-            }
-        }
-    }
-
     fn search_fixed_codebook(
         &self,
         ft: u8,
@@ -235,210 +205,137 @@ impl AmrNbEncCore {
         frame: &mut UnpackedFrame,
         sf: usize,
     ) {
+        // Strongest position on a track of 8 (or 10) positions, `step` apart.
+        let peak = |track: usize, step: usize| -> (usize, f32) {
+            let mut best = (0usize, 0.0_f32);
+            for i in 0..SUBFRAME_SIZE / step {
+                let v = target[i * step + track];
+                if abs_f32(v) > abs_f32(best.1) {
+                    best = (i, v);
+                }
+            }
+            best
+        };
+        // Strongest of a few tracks, as (which track, position, value).
+        let peak_of = |tracks: &[usize]| -> (usize, usize, f32) {
+            let mut best = (0usize, 0usize, 0.0_f32);
+            for (k, &track) in tracks.iter().enumerate() {
+                let (i, v) = peak(track, 5);
+                if abs_f32(v) > abs_f32(best.2) {
+                    best = (k, i, v);
+                }
+            }
+            best
+        };
+        let signs = |values: &[f32]| -> u16 {
+            let mut bits = 0u16;
+            for (k, &v) in values.iter().enumerate() {
+                bits |= u16::from(v >= 0.0) << k;
+            }
+            bits
+        };
+        // Two strongest positions on a track, ordered so that the second pulse
+        // gets the right sign: it is the opposite one if it comes first.
+        let pair = |track: usize, step: usize| -> (usize, usize, bool) {
+            let (mut a, mut b) = ((0usize, 0.0_f32), (0usize, 0.0_f32));
+            for i in 0..SUBFRAME_SIZE / step {
+                let v = target[i * step + track];
+                if abs_f32(v) > abs_f32(a.1) {
+                    b = a;
+                    a = (i, v);
+                } else if abs_f32(v) > abs_f32(b.1) {
+                    b = (i, v);
+                }
+            }
+            if b.1 == 0.0 {
+                b = a;
+            }
+            let opposite = (a.1 < 0.0) != (b.1 < 0.0);
+            if (b.0 < a.0) != opposite && a.0 != b.0 {
+                core::mem::swap(&mut a, &mut b);
+            }
+            (a.0, b.0, a.1 < 0.0)
+        };
+        let gray = |i: usize| -> usize {
+            GRAY_DECODE
+                .iter()
+                .position(|&v| usize::from(v) == i * 5)
+                .unwrap_or(0)
+        };
+
         match ft {
             0 | 1 => {
-                // 2-pulse search across tracks.
-                let mut best_p0 = 0usize;
-                let mut best_p1 = 0usize;
-                let mut best_s0 = 1u16;
-                let mut best_s1 = 1u16;
-                let mut best_score = -1.0_f32;
-                let mut best_set = 0usize;
-                for set in 0..2 {
-                    let t0 = usize::from(TRACK_POSITION[set]);
-                    let t1 = usize::from(TRACK_POSITION[set + 2]);
-                    let (mut p0, mut v0) = (0usize, 0.0_f32);
-                    let (mut p1, mut v1) = (0usize, 0.0_f32);
-                    for i in 0..8 {
-                        let idx0 = (i * 5 + t0).min(SUBFRAME_SIZE - 1);
-                        let idx1 = (i * 5 + t1).min(SUBFRAME_SIZE - 1);
-                        if abs_f32(target[idx0]) >= abs_f32(v0) {
-                            v0 = target[idx0];
-                            p0 = i;
-                        }
-                        if abs_f32(target[idx1]) >= abs_f32(v1) {
-                            v1 = target[idx1];
-                            p1 = i;
-                        }
-                    }
+                // 2 pulses (MR475 / MR515) on one of two track pairs.
+                let mut best = (-1.0_f32, 0usize, 0u16);
+                for set in 0..2usize {
+                    let subset = set * 8 + sf * 2;
+                    let (p0, v0) = peak(usize::from(TRACK_POSITION[subset]), 5);
+                    let (p1, v1) = peak(usize::from(TRACK_POSITION[subset + 1]), 5);
                     let score = abs_f32(v0) + abs_f32(v1);
-                    if score > best_score {
-                        best_score = score;
-                        best_p0 = p0;
-                        best_p1 = p1;
-                        best_s0 = u16::from(v0 >= 0.0);
-                        best_s1 = u16::from(v1 >= 0.0);
-                        best_set = set;
+                    if score > best.0 {
+                        best = (score, p0 | (p1 << 3) | (set << 6), signs(&[v0, v1]));
                     }
                 }
-                frame.set_pulse(sf, 0, (best_p0 | (best_p1 << 3) | (best_set << 6)) as u16);
-                frame.set_pulse(sf, 1, best_s0 | (best_s1 << 1));
+                frame.set_pulse(sf, 0, best.1 as u16);
+                frame.set_pulse(sf, 1, best.2);
             }
             2 => {
-                // 2-pulse search (MR59).
-                let mut best_code = 0u16;
-                let mut best_signs = 0u16;
-                let mut best_score = -1.0_f32;
-                for t0 in 0..4usize {
-                    for b1 in 0..2usize {
-                        let t1 = b1 * 2 + 1;
-                        let (mut p0, mut v0) = (0usize, 0.0_f32);
-                        let (mut p1, mut v1) = (0usize, 0.0_f32);
-                        for i in 0..8 {
-                            let idx0 = (i * 5 + t0).min(SUBFRAME_SIZE - 1);
-                            let idx1 = (i * 5 + t1).min(SUBFRAME_SIZE - 1);
-                            if abs_f32(target[idx0]) >= abs_f32(v0) {
-                                v0 = target[idx0];
-                                p0 = i;
-                            }
-                            if abs_f32(target[idx1]) >= abs_f32(v1) {
-                                v1 = target[idx1];
-                                p1 = i;
-                            }
-                        }
-                        let score = abs_f32(v0) + abs_f32(v1);
-                        if score > best_score {
-                            best_score = score;
-                            best_code = (p0 | (p1 << 3) | (t0 << 6) | (b1 << 8)) as u16;
-                            best_signs = u16::from(v0 >= 0.0) | (u16::from(v1 >= 0.0) << 1);
-                        }
-                    }
-                }
-                frame.set_pulse(sf, 0, best_code);
-                frame.set_pulse(sf, 1, best_signs);
+                // 2 pulses (MR59).
+                let (s0, p0, v0) = peak_of(&[1, 3]);
+                let (s1, p1, v1) = peak_of(&[0, 1, 2, 4]);
+                frame.set_pulse(sf, 0, (s0 | (p0 << 1) | (s1 << 4) | (p1 << 6)) as u16);
+                frame.set_pulse(sf, 1, signs(&[v0, v1]));
             }
             3 => {
-                // 3-pulse search (MR67).
-                let mut best_code = 0u16;
-                let mut best_signs = 0u16;
-                let mut best_score = -1.0_f32;
-                for shift in 0..4usize {
-                    let tracks = [0usize, 1 + (shift & 1), 3 + ((shift >> 1) & 1)];
-                    let mut score = 0.0_f32;
-                    let mut code = (shift << 9) as u16;
-                    let mut signs = 0u16;
-                    for (k, &tr) in tracks.iter().enumerate() {
-                        let (mut p, mut v) = (0usize, 0.0_f32);
-                        for i in 0..8 {
-                            let idx = (i * 5 + tr).min(SUBFRAME_SIZE - 1);
-                            if abs_f32(target[idx]) >= abs_f32(v) {
-                                v = target[idx];
-                                p = i;
-                            }
-                        }
-                        score += abs_f32(v);
-                        code |= (p << (k * 3)) as u16;
-                        signs |= u16::from(v >= 0.0) << k;
-                    }
-                    if score > best_score {
-                        best_score = score;
-                        best_code = code;
-                        best_signs = signs;
-                    }
-                }
-                frame.set_pulse(sf, 0, best_code);
-                frame.set_pulse(sf, 1, best_signs);
+                // 3 pulses (MR67).
+                let (p0, v0) = peak(0, 5);
+                let (s1, p1, v1) = peak_of(&[1, 3]);
+                let (s2, p2, v2) = peak_of(&[2, 4]);
+                let code = p0 | (s1 << 3) | (p1 << 4) | (s2 << 7) | (p2 << 8);
+                frame.set_pulse(sf, 0, code as u16);
+                frame.set_pulse(sf, 1, signs(&[v0, v1, v2]));
             }
             4 | 5 => {
-                // 4-pulse search (MR74 / MR795).
-                let mut best_code = 0u16;
-                let mut best_signs = 0u16;
-                let mut best_score = -1.0_f32;
-                for b3 in 0..2usize {
-                    let tracks = [0usize, 1, 2, 3 + b3];
-                    let mut score = 0.0_f32;
-                    let mut code = (b3 << 12) as u16;
-                    let mut signs = 0u16;
-                    for (k, &tr) in tracks.iter().enumerate() {
-                        let (mut p, mut v) = (0usize, 0.0_f32);
-                        for i in 0..8 {
-                            let idx = (i * 5 + tr).min(SUBFRAME_SIZE - 1);
-                            if abs_f32(target[idx]) >= abs_f32(v) {
-                                v = target[idx];
-                                p = i;
-                            }
-                        }
-                        score += abs_f32(v);
-                        code |= (p << (k * 3)) as u16;
-                        signs |= u16::from(v >= 0.0) << k;
-                    }
-                    if score > best_score {
-                        best_score = score;
-                        best_code = code;
-                        best_signs = signs;
-                    }
-                }
-                frame.set_pulse(sf, 0, best_code);
-                frame.set_pulse(sf, 1, best_signs);
+                // 4 pulses, Gray-coded (MR74 / MR795).
+                let (p0, v0) = peak(0, 5);
+                let (p1, v1) = peak(1, 5);
+                let (p2, v2) = peak(2, 5);
+                let (s3, p3, v3) = peak_of(&[3, 4]);
+                let code =
+                    gray(p0) | (gray(p1) << 3) | (gray(p2) << 6) | (s3 << 9) | (gray(p3) << 10);
+                frame.set_pulse(sf, 0, code as u16);
+                frame.set_pulse(sf, 1, signs(&[v0, v1, v2, v3]));
             }
             6 => {
-                // 8-pulse search (MR102, 4 tracks x 2 pulses).
-                let mut pa = [0usize; 4];
-                let mut pb = [0usize; 4];
+                // 8 pulses (MR102), 4 tracks x 2.
+                let mut a = [0usize; 4];
+                let mut b = [0usize; 4];
                 for tr in 0..4 {
-                    let (mut p0, mut v0) = (0usize, -1.0_f32);
-                    let (mut p1, mut v1) = (0usize, -1.0_f32);
-                    for i in 0..10 {
-                        let idx = (i * 4 + tr).min(SUBFRAME_SIZE - 1);
-                        let mag = abs_f32(target[idx]);
-                        if mag > v0 {
-                            v1 = v0;
-                            p1 = p0;
-                            v0 = mag;
-                            p0 = i;
-                        } else if mag > v1 {
-                            v1 = mag;
-                            p1 = i;
-                        }
-                    }
-                    pa[tr] = p0 % 5;
-                    pb[tr] = p1;
-                    let idx0 = (pa[tr] * 4 + tr).min(SUBFRAME_SIZE - 1);
-                    frame.set_pulse(sf, tr, u16::from(target[idx0] < 0.0));
+                    let negative;
+                    (a[tr], b[tr], negative) = pair(tr, 4);
+                    frame.set_pulse(sf, tr, u16::from(negative));
                 }
-                let q0 = (pa[0] * 25 + pa[1] * 5 + pa[2]).min(124);
-                let q1 = (pa[3] * 25 + (pb[0] % 5) * 5 + (pb[1] % 5)).min(124);
-                let q2 = ((pb[2] % 5) * 25 + (pb[3] % 5) * 5 + usize::from(pb[3] >= 5)).min(124);
-                let h0 = usize::from(pb[0] >= 5) << 7;
-                let h1 = usize::from(pb[1] >= 5) << 7;
-                let h2 = usize::from(pb[2] >= 5) << 6;
-                frame.set_pulse(sf, 4, (q0 | h0) as u16);
-                frame.set_pulse(sf, 5, (q1 | h1) as u16);
-                frame.set_pulse(sf, 6, (q2 | h2) as u16);
+                let pack = |x: usize, y: usize, z: usize| -> u16 {
+                    let digits = (z / 2) * 25 + (y / 2) * 5 + x / 2;
+                    ((digits << 3) | (x % 2) | ((y % 2) << 1) | ((z % 2) << 2)) as u16
+                };
+                frame.set_pulse(sf, 4, pack(a[0], b[0], a[1]));
+                frame.set_pulse(sf, 5, pack(a[2], b[2], b[1]));
+                let last = (0..128)
+                    .find(|&code| decode_7bit_pulses(code) == [a[3], b[3]])
+                    .unwrap_or(0);
+                frame.set_pulse(sf, 6, last);
             }
             _ => {
-                // 10-pulse search (MR122, 5 tracks x 2 pulses, Gray-coded).
-                let encode_gray = |pos_div_5: usize| -> u16 {
-                    let target_p = (pos_div_5 * 5).min(35);
-                    for (g, &val) in GRAY_DECODE.iter().enumerate() {
-                        if usize::from(val) == target_p {
-                            return g as u16;
-                        }
-                    }
-                    0
-                };
+                // 10 pulses, Gray-coded (MR122), 5 tracks x 2.
                 for tr in 0..5 {
-                    let (mut p0, mut v0) = (0usize, -1.0_f32);
-                    let (mut p1, mut v1) = (0usize, -1.0_f32);
-                    for i in 0..8 {
-                        let idx = (i * 5 + tr).min(SUBFRAME_SIZE - 1);
-                        let mag = abs_f32(target[idx]);
-                        if mag > v0 {
-                            v1 = v0;
-                            p1 = p0;
-                            v0 = mag;
-                            p0 = i;
-                        } else if mag > v1 {
-                            v1 = mag;
-                            p1 = i;
-                        }
-                    }
-                    let idx0 = (p0 * 5 + tr).min(SUBFRAME_SIZE - 1);
-                    let sign_bit = u16::from(target[idx0] < 0.0) << 3;
-                    let g0 = encode_gray(p0);
-                    let g1 = encode_gray(p1);
-                    frame.set_pulse(sf, tr, g0 | sign_bit);
-                    frame.set_pulse(sf, tr + 5, g1);
+                    let (p0, p1, negative) = pair(tr, 5);
+                    frame.set_pulse(
+                        sf,
+                        2 * tr + 1,
+                        (gray(p0) | (usize::from(negative) << 3)) as u16,
+                    );
+                    frame.set_pulse(sf, 2 * tr, gray(p1) as u16);
                 }
             }
         }
@@ -459,13 +356,11 @@ impl AmrNbEncCore {
     }
 
     fn update_en_history(&mut self, factor: f32) {
-        let f = factor.clamp(0.125, 8.0);
-        let log_f = 20.0 * log2_f32(f) * core::f32::consts::LOG10_2;
-        let clamped = log_f.clamp(-14.0, 4.0);
+        let log_f = 20.0 * log2_f32(factor) * core::f32::consts::LOG10_2;
         self.past_qua_en[3] = self.past_qua_en[2];
         self.past_qua_en[2] = self.past_qua_en[1];
         self.past_qua_en[1] = self.past_qua_en[0];
-        self.past_qua_en[0] = clamped;
+        self.past_qua_en[0] = log_f;
     }
 
     fn quantize_gains(
@@ -477,7 +372,7 @@ impl AmrNbEncCore {
         frame: &mut UnpackedFrame,
     ) -> (f32, f32) {
         let gp_t = gp_target.clamp(0.0, PITCH_GAIN_MAX);
-        let gf_t = gf_target.clamp(0.0, 8.0);
+        let gf_t = gf_target.max(0.0);
 
         match ft {
             0 => {
@@ -544,19 +439,11 @@ impl AmrNbEncCore {
             }
             _ => {
                 // MR795 / MR122: separate scalar quantizers.
-                let mut best_p = 0usize;
-                let mut best_pe = f32::MAX;
-                for (i, &val) in QUA_GAIN_PIT.iter().enumerate() {
-                    let err = abs_f32(val as f32 * Q14_INV - gp_t);
-                    if err < best_pe {
-                        best_pe = err;
-                        best_p = i;
-                    }
-                }
+                let best_p = nearest_pitch_gain(gp_t);
                 let mut best_f = 0usize;
                 let mut best_fe = f32::MAX;
                 for (i, &val) in QUA_GAIN_CODE.iter().enumerate() {
-                    let err = abs_f32(val as f32 * Q12_INV - gf_t);
+                    let err = abs_f32(val as f32 * Q11_INV - gf_t);
                     if err < best_fe {
                         best_fe = err;
                         best_f = i;
@@ -566,7 +453,7 @@ impl AmrNbEncCore {
                 frame.set_fixed_gain(sf, best_f as u16);
                 (
                     QUA_GAIN_PIT[best_p] as f32 * Q14_INV,
-                    QUA_GAIN_CODE[best_f] as f32 * Q12_INV,
+                    QUA_GAIN_CODE[best_f] as f32 * Q11_INV,
                 )
             }
         }
@@ -603,24 +490,44 @@ impl AmrNbEncCore {
             for &s in &hpf {
                 energy += s * s;
             }
-            let mean_en = energy / (FRAME_SIZE as f32);
+            // `hpf` is at half level: the thresholds are for the input's.
+            let mean_en = 4.0 * energy / (FRAME_SIZE as f32);
             if mean_en < self.noise_floor_en * 2.5 {
                 self.noise_floor_en = 0.95 * self.noise_floor_en + 0.05 * mean_en;
                 if self.hangover < DTX_HANGOVER_FRAMES {
                     self.hangover += 1;
                 } else {
                     self.sid_counter = self.sid_counter.wrapping_add(1);
+                    // Speech after a pause starts from an empty history.
+                    self.exc_buf.fill(0.0);
+                    self.sharp = 0.0;
+                    self.prev_pitch_int = 40;
                     if !self.in_dtx || self.sid_counter >= DTX_SID_PERIOD {
                         let is_update = self.in_dtx;
                         self.in_dtx = true;
                         self.sid_counter = 0;
-                        let log_en =
-                            ((log2_f32(mean_en.max(1.0)) * 0.5 + 10.5) as i32).clamp(0, 63) as u8;
+                        let level = 0.5 * log2_f32((0.25 * mean_en).max(1.0));
+                        let log_en = ((level + 2.5) * 4.0 + 0.5).clamp(0.0, 63.0) as u8;
+                        self.past_qua_en =
+                            [energy_history_after_sid(f32::from(log_en) * 0.25 - 2.5); 4];
+
+                        let mut a = [0.0_f32; LP_ORDER + 1];
+                        self.lpc_analysis(&mut a);
+                        let mut lsp = [0.0_f32; LP_ORDER];
+                        az_to_lsp(&a, &self.prev_lsp, &mut lsp);
+                        let mut lsf = [0.0_f32; LP_ORDER];
+                        lsp_to_lsf(&lsp, &mut lsf);
+                        let (lsf_ref, indices) = encode_lsf_sid(&lsf);
+                        decode_lsf_sid(lsf_ref, indices, &mut self.prev_lsf_res, &mut lsf);
+                        lsf_to_lsp(&lsf, &mut self.prev_lsp);
+                        self.prev_lsf = lsf;
+
+                        let [lsf0, lsf1, lsf2] = indices;
                         return EncodedFrame::Sid(SidParams {
-                            lsf_ref: 0,
-                            lsf0: 128,
-                            lsf1: 256,
-                            lsf2: 256,
+                            lsf_ref,
+                            lsf0,
+                            lsf1,
+                            lsf2,
                             is_update,
                             mode_ind: ft & 0x07,
                             log_en,
@@ -711,43 +618,39 @@ impl AmrNbEncCore {
                 *dst = r;
             }
 
-            // Closed-loop fractional pitch search around open-loop / previous lag.
-            let center = if sf == 0 || (sf == 2 && ft >= 2) {
-                ol_lag
-            } else {
-                self.prev_pitch_int
+            // Closed-loop fractional pitch search around open-loop / previous lag,
+            // over the lags this subframe can send.
+            let (center, bits) = match (ft, sf) {
+                (7, 0 | 2) => (ol_lag, 9),
+                (7, _) | (5, 1 | 3) => (self.prev_pitch_int, 6),
+                (_, 0) | (2.., 2) => (ol_lag, 8),
+                (4 | 6, _) => (self.prev_pitch_int, 5),
+                _ => (self.prev_pitch_int, 4),
             };
-            let lo = center.saturating_sub(4).max(PITCH_LAG_MIN);
-            let hi = (center + 4).min(PITCH_LAG_MAX);
             let pos = EXC_OFFSET + start;
 
-            let mut best_lag = center.clamp(PITCH_LAG_MIN, PITCH_LAG_MAX);
-            let mut best_frac = 0usize;
+            let mut p_lag_idx = 0u16;
+            let (mut dec_lag, mut dec_frac) = (PITCH_LAG_MIN, 0i32);
             let mut best_corr = -1.0_f32;
-            let frac_step = if ft == 7 { 1 } else { 2 };
-
-            for lag in lo..=hi {
-                let mut f = 0usize;
-                while f < 6 {
-                    interp_pitch_vector(&self.exc_buf, pos, lag, f, &mut pitch_vec);
-                    let mut num = 0.0_f32;
-                    let mut den = 1e-6_f32;
-                    for n in 0..SUBFRAME_SIZE {
-                        num += res_sf[n] * pitch_vec[n];
-                        den += pitch_vec[n] * pitch_vec[n];
-                    }
-                    let score = if num > 0.0 { (num * num) / den } else { 0.0 };
-                    if score > best_corr {
-                        best_corr = score;
-                        best_lag = lag;
-                        best_frac = f;
-                    }
-                    f += frac_step;
+            for idx in 0..1u16 << bits {
+                let (lag, frac) = decode_pitch_lag(ft, sf, idx, self.prev_pitch_int);
+                if lag.abs_diff(center) > 4 {
+                    continue;
+                }
+                interp_pitch_vector(&self.exc_buf, pos, lag, frac, &mut pitch_vec);
+                let mut num = 0.0_f32;
+                let mut den = 1e-6_f32;
+                for n in 0..SUBFRAME_SIZE {
+                    num += res_sf[n] * pitch_vec[n];
+                    den += pitch_vec[n] * pitch_vec[n];
+                }
+                let score = if num > 0.0 { (num * num) / den } else { 0.0 };
+                if score > best_corr {
+                    best_corr = score;
+                    p_lag_idx = idx;
+                    (dec_lag, dec_frac) = (lag, frac);
                 }
             }
-
-            let p_lag_idx = self.encode_pitch_lag(ft, sf, best_lag, self.prev_pitch_int, best_frac);
-            let (dec_lag, dec_frac) = decode_pitch_lag(ft, sf, p_lag_idx, self.prev_pitch_int);
             frame.set_p_lag(sf, p_lag_idx);
             self.prev_pitch_int = dec_lag;
 
@@ -766,7 +669,13 @@ impl AmrNbEncCore {
             }
 
             self.search_fixed_codebook(ft, &target_f, &mut frame, sf);
-            decode_fixed_vector(ft, &frame, sf, dec_lag, gp_opt, &mut fixed_vec);
+            let sharp = if ft == 7 {
+                // MR122 sends the pitch gain on its own, so it is known by now.
+                QUA_GAIN_PIT[nearest_pitch_gain(gp_opt)] as f32 * Q14_INV
+            } else {
+                self.sharp
+            };
+            decode_fixed_vector(ft, &frame, sf, dec_lag, sharp.min(1.0), &mut fixed_vec);
 
             let mut num_f = 0.0_f32;
             let mut den_f = 1e-6_f32;
@@ -785,6 +694,7 @@ impl AmrNbEncCore {
             let (gp_q, factor_q) = self.quantize_gains(ft, sf, gp_opt, factor_opt, &mut frame);
             let gf_q = (pred_gain * factor_q).clamp(0.0, 16_384.0);
             self.update_en_history(factor_q);
+            sharpening(ft, sf, gp_q, &mut self.sharp);
 
             for n in 0..SUBFRAME_SIZE {
                 let e = (gp_q * pitch_vec[n] + gf_q * fixed_vec[n]).clamp(-32_768.0, 32_767.0);

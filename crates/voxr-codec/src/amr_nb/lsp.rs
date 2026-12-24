@@ -7,10 +7,11 @@ use core::f32::consts::PI;
 use crate::amr_nb::tables::{
     LP_ORDER, LSF_3_1, LSF_3_1_MR795, LSF_3_2, LSF_3_3, LSF_3_3_MR515, LSF_3_MEAN, LSF_5_1,
     LSF_5_2, LSF_5_3, LSF_5_4, LSF_5_5, LSF_5_MEAN, LSF_GAP_HZ, LSF_MAX_HZ, LSF_MIN_HZ, PRED_FAC,
+    SID_LSF_REF,
 };
 
-/// Scale factor converting 3GPP Q15 LSF codebook entries to Hz (`8000 / 65536`).
-pub(crate) const LSF_R_FACTOR: f32 = 4000.0 / 32_768.0;
+/// Scale factor converting 3GPP Q15 LSF codebook entries to Hz (`8000 / 32768`).
+pub(crate) const LSF_R_FACTOR: f32 = 8000.0 / 32_768.0;
 /// `PI / 4000.0` converting Hz in `[0, 4000]` to radians in `[0, PI]`.
 pub(crate) const HZ_TO_RAD: f32 = PI / 4000.0;
 /// `4000.0 / PI` converting radians in `[0, PI]` to Hz in `[0, 4000]`.
@@ -322,8 +323,13 @@ pub(crate) fn decode_lsf_3_residual(
     } else {
         LSF_3_1[idx0 & 0xFF]
     };
-    let sub1 = LSF_3_2[idx1 & 0x1FF];
-    let sub2 = if ft == 1 {
+    // MR475 / MR515 send 8 bits, for every second row.
+    let sub1 = if ft <= 1 {
+        LSF_3_2[(idx1 & 0xFF) * 2]
+    } else {
+        LSF_3_2[idx1 & 0x1FF]
+    };
+    let sub2 = if ft <= 1 {
         LSF_3_3_MR515[idx2 & 0x7F]
     } else {
         LSF_3_3[idx2 & 0x1FF]
@@ -368,7 +374,20 @@ pub(crate) fn encode_lsf_3(
     for i in 0..LP_ORDER {
         target_res[i] = target_lsf[i] - LSF_3_MEAN[i] - PRED_FAC[i] * prev_res[i];
     }
+    let (idx0, idx1, idx2, _) = search_lsf_3(ft, &target_res);
+    decode_lsf_3(
+        ft,
+        idx0 as usize,
+        idx1 as usize,
+        idx2 as usize,
+        prev_res,
+        lsf_q,
+    );
+    (idx0, idx1, idx2)
+}
 
+/// Closest 3-split codebook rows to an LSF residual (Hz), with the squared error.
+fn search_lsf_3(ft: u8, target_res: &[f32; LP_ORDER]) -> (u16, u16, u16, f32) {
     // Subvector 0 (dims 0..3).
     let cb0: &[[i16; 3]] = if ft == 5 { &LSF_3_1_MR795 } else { &LSF_3_1 };
     let mut best0 = 0usize;
@@ -385,9 +404,11 @@ pub(crate) fn encode_lsf_3(
     }
 
     // Subvector 1 (dims 3..6).
+    let mut total_err = best_err;
     let mut best1 = 0usize;
     best_err = f32::MAX;
-    for (idx, row) in LSF_3_2.iter().enumerate() {
+    let step = if ft <= 1 { 2 } else { 1 };
+    for (idx, row) in LSF_3_2.iter().step_by(step).enumerate() {
         let d0 = target_res[3] - (row[0] as f32) * LSF_R_FACTOR;
         let d1 = target_res[4] - (row[1] as f32) * LSF_R_FACTOR;
         let d2 = target_res[5] - (row[2] as f32) * LSF_R_FACTOR;
@@ -399,7 +420,8 @@ pub(crate) fn encode_lsf_3(
     }
 
     // Subvector 2 (dims 6..10).
-    let cb2: &[[i16; 4]] = if ft == 1 { &LSF_3_3_MR515 } else { &LSF_3_3 };
+    total_err += best_err;
+    let cb2: &[[i16; 4]] = if ft <= 1 { &LSF_3_3_MR515 } else { &LSF_3_3 };
     let mut best2 = 0usize;
     best_err = f32::MAX;
     for (idx, row) in cb2.iter().enumerate() {
@@ -414,8 +436,49 @@ pub(crate) fn encode_lsf_3(
         }
     }
 
-    decode_lsf_3(ft, best0, best1, best2, prev_res, lsf_q);
-    (best0 as u16, best1 as u16, best2 as u16)
+    (
+        best0 as u16,
+        best1 as u16,
+        best2 as u16,
+        total_err + best_err,
+    )
+}
+
+/// Codebook mode of the LSFs in a SID frame: the tables of MR59 to MR102.
+const SID_FT: u8 = 8;
+
+/// Reconstruct the LSFs (Hz) of a SID frame and update MA prediction history.
+pub(crate) fn decode_lsf_sid(
+    reference: u8,
+    indices: [u16; 3],
+    prev_res: &mut [f32; LP_ORDER],
+    lsf_out: &mut [f32; LP_ORDER],
+) {
+    let [idx0, idx1, idx2] = indices.map(usize::from);
+    decode_lsf_3_residual(SID_FT, idx0, idx1, idx2, prev_res);
+    let reference = &SID_LSF_REF[usize::from(reference & 7)];
+    for i in 0..LP_ORDER {
+        lsf_out[i] = LSF_3_MEAN[i] + f32::from(reference[i]) * LSF_R_FACTOR + prev_res[i];
+    }
+    stabilize_lsf(lsf_out);
+}
+
+/// Quantize an LSF vector (Hz) for a SID frame as `(reference, indices)`.
+pub(crate) fn encode_lsf_sid(target_lsf: &[f32; LP_ORDER]) -> (u8, [u16; 3]) {
+    let mut best = (0u8, [0u16; 3]);
+    let mut best_err = f32::MAX;
+    for (k, reference) in SID_LSF_REF.iter().enumerate() {
+        let mut target_res = [0.0_f32; LP_ORDER];
+        for i in 0..LP_ORDER {
+            target_res[i] = target_lsf[i] - LSF_3_MEAN[i] - f32::from(reference[i]) * LSF_R_FACTOR;
+        }
+        let (idx0, idx1, idx2, err) = search_lsf_3(SID_FT, &target_res);
+        if err < best_err {
+            best_err = err;
+            best = (k as u8, [idx0, idx1, idx2]);
+        }
+    }
+    best
 }
 
 /// Reconstruct 5-split dual-LSP vectors for `MR122` (subframes 1 and 3).
