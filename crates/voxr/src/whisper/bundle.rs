@@ -1056,6 +1056,51 @@ mod tests {
     }
 
     #[test]
+    fn audio_at_another_rate_reaches_the_model_at_its_own_speed() {
+        use crate::whisper::TranscribeOptions;
+        use boostr::quant::QuantFormat;
+        use numr::runtime::cpu::{CpuDevice, CpuRuntime};
+
+        let device = CpuDevice::new();
+        let client = CpuRuntime::default_client(&device);
+        let dir = tempfile::tempdir().unwrap();
+        let gguf_path = dir.path().join("tiny-q8_0.gguf");
+        write_synthetic_whisper_gguf(&gguf_path, 64, 2, 51865, 1500, 448, QuantFormat::Q8_0);
+        let bundle =
+            WhisperBundle::<CpuRuntime>::from_gguf(&gguf_path, &device).expect("load synthetic");
+        let opts = TranscribeOptions {
+            language: Some("en"),
+            max_new_tokens: Some(2),
+            ..Default::default()
+        };
+
+        // One second of a 1 kHz tone, then silence to the end of the window.
+        let tone = |rate: usize| -> Vec<f32> {
+            (0..rate)
+                .map(|n| (std::f32::consts::TAU * 1000.0 * n as f32 / rate as f32).sin() * 0.5)
+                .collect()
+        };
+        // The loudest bin of one 10 ms frame.
+        let peak = |mel: &[f32], frame: usize| {
+            let frames = mel.len() / 80;
+            (0..80)
+                .max_by(|&a, &b| mel[a * frames + frame].total_cmp(&mel[b * frames + frame]))
+                .unwrap()
+        };
+        let (want, _) = bundle.compute_mel(&tone(16_000), 16_000).unwrap();
+        for rate in [8_000, 24_000, 44_100, 48_000] {
+            let samples = tone(rate);
+            let (mel, num_frames) = bundle.compute_mel(&samples, rate).unwrap();
+            assert_eq!(mel.len(), 80 * 3000, "{rate} Hz");
+            assert_eq!(num_frames, 100, "{rate} Hz");
+            assert_eq!(peak(&mel, 50), peak(&want, 50), "{rate} Hz");
+            bundle
+                .transcribe(&client, &samples, rate, &opts)
+                .unwrap_or_else(|e| panic!("transcribe at {rate} Hz: {e}"));
+        }
+    }
+
+    #[test]
     fn allowed_languages_pins_restricts_biases_and_rejects_invalid_inputs() {
         use crate::whisper::TranscribeOptions;
         use boostr::quant::QuantFormat;

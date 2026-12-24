@@ -12,6 +12,7 @@ Each release must have a non-empty section here before it can be tagged — `.gi
 - Example run commands name features that exist. They named a removed `audio` feature, which cargo refuses.
 - `decode_audio`, `decode_audio_mono_at` and `decode_audio_file_mono_at` return an error for a WAV file that is cut short. They decoded the part that was there as if it were the whole file. `decode_audio_like_ffmpeg` still plays such a file to its end, as ffmpeg does.
 - Decoding an Ogg file that joins several streams end to end returns all of them. It returned the first one as if it were the whole file.
+- Whisper transcription resamples audio at other rates to 16 kHz. An 8 kHz recording reached the model at twice its speed.
 
 ## [0.14.0] - 2026-12-20
 
