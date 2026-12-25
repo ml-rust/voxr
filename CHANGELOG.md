@@ -6,6 +6,10 @@ Each release must have a non-empty section here before it can be tagged — `.gi
 
 ## [Unreleased]
 
+### Added
+
+- `track_pitch` follows the pitch of speech as one continuous path, for rebuilding a voice. `estimate_pitch` stays the choice for average pitch statistics.
+
 ### Fixed
 
 - `Cargo.lock` lists the workspace crates at their current versions, so `cargo build --locked` works from a checkout.
