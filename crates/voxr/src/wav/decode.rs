@@ -114,10 +114,18 @@ pub(super) fn locate(bytes: &[u8]) -> Result<(FmtFields, &[u8])> {
     // length (streamed, clamped). Only the latter tolerates a partial frame.
     let mut declared_data = false;
     let mut pos = 12usize;
+    // Where the RIFF header says the file ends. Some editors leave bytes of an
+    // older, longer version after it; those are not chunks.
+    let riff_end = read_u32(bytes, 4).map_or(usize::MAX, |n| (n as usize).saturating_add(8));
 
     // Walk the chunk list: every chunk is a 4-byte id, a little-endian u32 size,
     // then that many bytes of body, followed by one pad byte when the size is odd.
     while pos + 8 <= end {
+        // Only once the sound is found: a header size that is too small, or
+        // never patched, must not hide it.
+        if pos >= riff_end && format.is_some() && data_range.is_some() {
+            break;
+        }
         let id: [u8; 4] = match bytes.get(pos..pos + 4).and_then(|s| s.try_into().ok()) {
             Some(id) => id,
             None => break,

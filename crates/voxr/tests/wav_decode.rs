@@ -424,3 +424,26 @@ fn never_panics_on_truncated_or_corrupted_input() {
         let _ = decode_wav(&mutated);
     }
 }
+
+/// Bytes after the end the RIFF header declares are not chunks. Pro Tools
+/// leaves the tail of an older header there.
+#[test]
+fn ignores_leftover_bytes_after_the_declared_riff_end() {
+    let clean = voxr::wav::encode_wav_pcm16(&[0.0, 0.25, -0.25, 0.5], 24_000).expect("encodes");
+    let whole = decode_wav(&clean).expect("decodes");
+
+    let mut tail = clean.clone();
+    tail.extend_from_slice(b"not available.</p></html>");
+    let got = decode_wav(&tail).expect("leftover bytes are ignored");
+    assert_eq!(got.samples, whole.samples);
+
+    // The declared end hides nothing: cut inside the sound is still an error,
+    // and a header size that was never patched still finds the sound.
+    assert!(decode_wav(&clean[..clean.len() - 2]).is_err());
+    let mut unpatched = clean;
+    unpatched[4..8].copy_from_slice(&0u32.to_le_bytes());
+    assert_eq!(
+        decode_wav(&unpatched).expect("decodes").samples,
+        whole.samples
+    );
+}
