@@ -31,6 +31,7 @@ pub mod g2p;
 pub mod lang;
 pub mod metrics;
 pub mod pitch;
+pub mod pitch_track;
 pub mod quality;
 pub mod resample;
 pub mod sound_review;
@@ -96,6 +97,7 @@ pub use opus::{OpusFileOptions, encode_opus, encode_opus_multichannel, encode_op
 #[cfg(feature = "mux-opus")]
 pub use opus::{encode_mkv_opus, encode_mp4_opus, encode_webm_opus};
 pub use pitch::{PitchOptions, PitchTrack, estimate_pitch};
+pub use pitch_track::{ContinuousPitch, TrackOptions, track_pitch};
 pub use quality::{TakeQuality, measure_quality};
 #[cfg(all(feature = "audio-out", target_os = "linux"))]
 pub use realtime::AlsaSink;
