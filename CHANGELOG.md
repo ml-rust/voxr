@@ -6,6 +6,10 @@ Each release must have a non-empty section here before it can be tagged — `.gi
 
 ## [Unreleased]
 
+### Fixed
+
+- `Cargo.lock` lists the workspace crates at their current versions, so `cargo build --locked` works from a checkout.
+
 ## [0.14.0] - 2026-12-20
 
 ### Added
