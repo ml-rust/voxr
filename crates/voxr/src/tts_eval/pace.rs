@@ -76,7 +76,7 @@ pub fn pace_from_segments(
             0.0
         },
         words,
-        words_per_speech_s: (speech_s > 0.0).then(|| words as f64 / speech_s),
+        words_per_speech_s: (speech_s > 0.0).then_some(words as f64 / speech_s),
         segments: segments.len(),
     }
 }
