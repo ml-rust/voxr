@@ -5,7 +5,8 @@
 //! and 32-bit float inputs run, since ffmpeg filters each in its own format.
 //!
 //! The binary comes from `$FFMPEG`, else `ffmpeg` on `PATH`. Without either,
-//! every test here prints a notice and passes without checking.
+//! every test here prints a notice and passes without checking. So do the
+//! 48 kHz tests with an ffmpeg before 8, which cuts the end of a sweep short.
 
 mod common;
 
@@ -179,6 +180,9 @@ fn pcm16_matches_ffmpeg_at_48k() {
     let Some(bin) = ffmpeg() else {
         return skip_notice();
     };
+    if common::ffmpeg_too_old(&bin, "pcm16_matches_ffmpeg_at_48k") {
+        return;
+    }
     let rate = 48_000;
     check_pcm16(&bin, "tone", &tone(rate), rate);
     check_pcm16(&bin, "sweep", &sweep(rate), rate);
@@ -190,6 +194,9 @@ fn f32_matches_ffmpeg_at_48k() {
     let Some(bin) = ffmpeg() else {
         return skip_notice();
     };
+    if common::ffmpeg_too_old(&bin, "f32_matches_ffmpeg_at_48k") {
+        return;
+    }
     let rate = 48_000;
     check_f32(&bin, "tone", &tone(rate), rate);
     check_f32(&bin, "sweep", &sweep(rate), rate);

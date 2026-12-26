@@ -29,6 +29,34 @@ pub mod voxcpm_skill_checks;
 
 pub const RATE: u32 = 48_000;
 
+/// Oldest ffmpeg release the parity tests were checked against in full.
+///
+/// 6.1.1 drops the end of an `atempo` output, plays the padding of AAC in
+/// Matroska, and mixes quad FLAC to mono otherwise than 8.1 does.
+pub const FFMPEG_MAJOR: u32 = 8;
+
+/// Whether `ffmpeg` is a release before [`FFMPEG_MAJOR`], with a notice that
+/// `what` is not checked against it. A build that names no release counts as
+/// current.
+pub fn ffmpeg_too_old(ffmpeg: impl AsRef<std::ffi::OsStr>, what: &str) -> bool {
+    let Ok(out) = std::process::Command::new(ffmpeg).arg("-version").output() else {
+        return false;
+    };
+    let text = String::from_utf8_lossy(&out.stdout);
+    let version = text.split_whitespace().nth(2).unwrap_or_default();
+    let major = version
+        .trim_start_matches('n')
+        .split_once('.')
+        .and_then(|(major, _)| major.parse::<u32>().ok());
+    let old = major.is_some_and(|m| m < FFMPEG_MAJOR);
+    if old {
+        eprintln!(
+            "skipping {what}: ffmpeg {version} is older than {FFMPEG_MAJOR}; set FFMPEG to a newer one"
+        );
+    }
+    old
+}
+
 /// A deterministic pseudo-random hiss in `[-amp, amp]`.
 ///
 /// A fixed LCG rather than a crate: the test must fail or pass identically on
