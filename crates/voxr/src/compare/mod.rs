@@ -15,6 +15,7 @@
 //! follows them is a different, short search per frame.
 
 mod bands;
+mod ranges;
 mod spots;
 mod tracks;
 
@@ -50,11 +51,21 @@ pub enum Property {
     /// Height of a sudden peak that the reference does not have, dB over what
     /// surrounds it. Never negative.
     Clicks,
+    /// Breath against voice, dB, in the one of [`Comparison::bands`] that
+    /// differs most. Positive is more breath than the reference, negative is
+    /// too clean, as in a buzzing copy. A fast glide of the pitch hides part of
+    /// it above 2 kHz.
+    Breath,
+    /// Distance between the two spectra, dB, in the range that differs most,
+    /// beyond what two takes of the same noise differ by. Reaches as high as the
+    /// sample rate does, and finds whistles, holes and ringing that a coarse
+    /// shape hides. Never negative.
+    Distortion,
 }
 
 impl Property {
     /// Every property, in the order [`Comparison::tracks`] holds them.
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 10] = [
         Self::Loudness,
         Self::Voicing,
         Self::Pitch,
@@ -63,6 +74,8 @@ impl Property {
         Self::Clarity,
         Self::PulseTiming,
         Self::Clicks,
+        Self::Breath,
+        Self::Distortion,
     ];
 }
 
@@ -78,6 +91,30 @@ pub struct Track {
     /// `false`, `difference` is 0 because nothing is known, not because the
     /// signals agree: pitch where one has no clear voice, for example.
     pub measured: Vec<bool>,
+    /// The frequencies that differ most per frame, Hz. Empty for properties
+    /// that are not measured by range.
+    pub range_hz: Vec<Option<(f64, f64)>>,
+}
+
+/// Averages over everything heard, for one range of frequencies.
+///
+/// They show a small difference that lasts the whole file, such as a voice
+/// that is a little too thin or too clean, which no single [`Spot`] does. No
+/// tolerance is applied, so they also serve to tune a synthesiser. `None` is
+/// where nothing could be measured.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Band {
+    /// Lower end, Hz.
+    pub from_hz: f64,
+    /// Upper end, Hz.
+    pub to_hz: f64,
+    /// Level of the test signal over the reference, dB.
+    pub level_db: Option<f64>,
+    /// Breath against voice, dB. Positive is more breath than the reference.
+    /// Breath more than 23 dB under the voice counts as 23 dB under it.
+    pub breath_db: Option<f64>,
+    /// Size of [`Property::Distortion`], dB.
+    pub distortion_db: Option<f64>,
 }
 
 /// Result of [`compare`].
@@ -90,6 +127,8 @@ pub struct Comparison {
     /// Places where the test signal goes wrong, all properties taken together,
     /// worst first.
     pub moments: Vec<Moment>,
+    /// The whole file, range by range, from low to high.
+    pub bands: Vec<Band>,
     /// How much later the test signal runs, seconds. Taken out before
     /// comparing.
     pub delay_s: f64,
@@ -168,7 +207,12 @@ pub fn compare(
     }
     let rate = f64::from(sample_rate);
     let (a, b, delay, skipped) = bands::line_up(reference, test, rate, o.max_delay_s)?;
-    let (mut tracks, mut weight, gain_db) = tracks::measure(&a, &b, sample_rate, o.silence_db)?;
+    let tracks::Measured {
+        mut tracks,
+        mut weight,
+        gain_db,
+        bands,
+    } = tracks::measure(&a, &b, sample_rate, o.silence_db)?;
     // The test signal starts later in the performance: nothing is known about
     // the frames before.
     weight.splice(0..0, std::iter::repeat_n(0.0, skipped));
@@ -179,6 +223,11 @@ pub fn compare(
         track
             .measured
             .splice(0..0, std::iter::repeat_n(false, skipped));
+        if !track.range_hz.is_empty() {
+            track
+                .range_hz
+                .splice(0..0, std::iter::repeat_n(None, skipped));
+        }
     }
     let spots = spots::find(&tracks, &weight, o.tolerance);
     let moments = spots::moments(&tracks, &weight, o.tolerance);
@@ -186,6 +235,7 @@ pub fn compare(
         tracks,
         spots,
         moments,
+        bands,
         delay_s: delay as f64 / rate,
         gain_db,
     })

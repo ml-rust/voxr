@@ -64,39 +64,56 @@ fn hz_mel(hz: f64) -> f64 {
     1127.0 * (1.0 + hz / 700.0).ln()
 }
 
-/// Lowest and highest edge of the mel bands, in mel.
-fn mel_range(rate: f64) -> (f64, f64) {
-    (hz_mel(100.0), hz_mel((0.45 * rate).min(11_000.0)))
+/// Lowest and highest edge of the bands of [`mel`], Hz.
+fn voice_span(rate: f64) -> (f64, f64) {
+    (100.0, (0.45 * rate).min(11_000.0))
 }
 
-/// Centre of each mel band, Hz.
+/// Centre of each band of [`mel`], Hz.
 pub(super) fn mel_centres(rate: f64) -> [f64; MEL] {
-    let (lo, hi) = mel_range(rate);
+    centres_in(voice_span(rate))
+}
+
+/// Centres, Hz, of `N` mel bands between the two ends of `span`.
+pub(super) fn centres_in<const N: usize>(span: (f64, f64)) -> [f64; N] {
+    let (lo, hi) = (hz_mel(span.0), hz_mel(span.1));
     std::array::from_fn(|i| {
-        let mel = lo + (hi - lo) * (i + 1) as f64 / (MEL + 1) as f64;
+        let mel = lo + (hi - lo) * (i + 1) as f64 / (N + 1) as f64;
         700.0 * ((mel / 1127.0).exp() - 1.0)
     })
 }
 
 /// Energy per mel band and 5 ms frame, over 25 ms.
 pub(super) fn mel(x: &[f32], rate: f64, frames: usize) -> Result<Vec<[f64; MEL]>> {
-    let (lo, hi) = mel_range(rate);
+    mel_in(x, rate, frames, 0.025, voice_span(rate))
+}
+
+/// Energy per frame in `N` mel bands between the two ends of `span`, Hz, over
+/// `seconds`.
+pub(super) fn mel_in<const N: usize>(
+    x: &[f32],
+    rate: f64,
+    frames: usize,
+    seconds: f64,
+    span: (f64, f64),
+) -> Result<Vec<[f64; N]>> {
+    let (lo, hi) = (hz_mel(span.0), hz_mel(span.1));
     let centres = centres(frames, super::HOP_S, rate);
-    let len = (0.025 * rate) as usize;
+    let len = (seconds * rate) as usize;
     let n = len.next_power_of_two();
     // Triangles: a bin at position `p` shares its energy between the bands
     // below and above it.
     let place: Vec<f64> = (0..=n / 2)
-        .map(|k| (hz_mel(k as f64 * rate / n as f64) - lo) / (hi - lo) * (MEL + 1) as f64)
+        .map(|k| (hz_mel(k as f64 * rate / n as f64) - lo) / (hi - lo) * (N + 1) as f64)
         .collect();
-    let mut out = vec![[0.0; MEL]; frames];
+    let mut out = vec![[0.0; N]; frames];
     spectra(x, &centres, len, |t, row| {
         for (c, p) in row.iter().zip(&place).filter(|(_, p)| **p > 0.0) {
             let (band, share, e) = (*p as usize, p.fract(), power(c));
-            if (1..=MEL).contains(&band) {
+            if (1..=N).contains(&band) {
                 out[t][band - 1] += e * (1.0 - share);
             }
-            if band < MEL {
+            if band < N {
                 out[t][band] += e * share;
             }
         }
@@ -159,6 +176,62 @@ pub(super) fn band_pass(x: &[f32], rate: f64, lo: f64, hi: f64) -> Result<Vec<f3
         .try_to_vec()?;
     out.truncate(x.len());
     Ok(out)
+}
+
+pub(super) fn energy(x: &[f32], c: isize, half: isize) -> f64 {
+    let from = usize::try_from(c - half).unwrap_or(0).min(x.len());
+    let to = usize::try_from(c + half).unwrap_or(0).min(x.len());
+    x[from..to].iter().map(|v| f64::from(*v).powi(2)).sum()
+}
+
+/// Similarity of two neighbouring periods around `c` for every whole lag within
+/// 7% of `period` samples.
+fn similarities(x: &[f32], c: isize, period: f64) -> Vec<f64> {
+    let at = |i: isize| {
+        usize::try_from(i)
+            .ok()
+            .and_then(|i| x.get(i))
+            .map_or(0.0, |v| f64::from(*v))
+    };
+    let (from, to) = ((period * 0.93) as isize, (period * 1.07).ceil() as isize);
+    (from..=to)
+        .map(|lag| {
+            let (mut dot, mut u, mut v) = (0.0, 1e-9, 1e-9);
+            for i in -lag..lag {
+                let (x, y) = (at(c + i - lag / 2), at(c + i - lag / 2 + lag));
+                dot += x * y;
+                u += x * x;
+                v += y * y;
+            }
+            dot / f64::sqrt(u * v)
+        })
+        .collect()
+}
+
+/// The best of [`similarities`].
+pub(super) fn repeats(x: &[f32], c: isize, period: f64) -> f64 {
+    let all = similarities(x, c, period);
+    all.into_iter().fold(0.0, f64::max)
+}
+
+/// Like [`repeats`], with the best lag between two samples: a period is seldom
+/// a whole number of them, and the rest would look like breath.
+pub(super) fn repeats_exactly(x: &[f32], c: isize, period: f64) -> f64 {
+    let all = similarities(x, c, period);
+    let best = (0..all.len()).max_by(|a, b| all[*a].total_cmp(&all[*b]));
+    let Some(k) = best else { return 0.0 };
+    let bend = match (k.checked_sub(1).map(|k| all[k]), all.get(k + 1)) {
+        (Some(before), Some(after)) => {
+            let bend = before - 2.0 * all[k] + after;
+            if bend < 0.0 {
+                (before - after).powi(2) / (-8.0 * bend)
+            } else {
+                0.0
+            }
+        }
+        _ => 0.0,
+    };
+    (all[k] + bend).clamp(0.0, 1.0)
 }
 
 /// Both signals without the delay between them, cut to one length, and that
