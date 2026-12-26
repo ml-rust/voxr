@@ -1,0 +1,172 @@
+//! Side-by-side comparison of two recordings of the same performance: where
+//! they differ, in what, and by how much.
+//!
+//! [`compare`] is for a copy that keeps the reference's timing, such as a
+//! vocoder, a codec, a voice rebuilt from measurements, or an edited take. It
+//! follows each [`Property`] along both signals and reports each stretch
+//! where one leaves the range that harmless processing produces, as a
+//! [`Spot`]. It does not align two different readings of a sentence, and it
+//! does not say whether a voice sounds natural.
+//!
+//! For one number over a whole file, see
+//! [`multi_resolution_stft_distance`](crate::spectral::multi_resolution_stft_distance).
+//!
+//! **CPU-only.** The transforms run batched through numr's CPU client. What
+//! follows them is a different, short search per frame.
+
+mod bands;
+mod spots;
+mod tracks;
+
+use crate::error::{Error, Result};
+pub use spots::{Moment, Spot};
+
+/// Seconds between the frames of a [`Track`].
+pub const HOP_S: f64 = 0.005;
+
+/// What is compared. Every value is test minus reference.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum Property {
+    /// Level, dB, after the constant gain between the files is taken out.
+    Loudness,
+    /// Voice where the reference has none (positive), or none where it has
+    /// voice (negative), as a share of the frames nearby.
+    Voicing,
+    /// Pitch, semitones. 0 where either signal has no pitch.
+    Pitch,
+    /// Distance between the two spectral shapes, dB over mel bands, whatever
+    /// their level. Never negative.
+    Timbre,
+    /// Treble against bass, dB. Negative is muffled.
+    Brightness,
+    /// How exactly the voice repeats from one period to the next. Negative is
+    /// breath or static where the reference has clean voice.
+    Clarity,
+    /// How far the rises and falls inside each voice period, 1 ms at a time,
+    /// miss those of the reference. 0 is the same moments, 1 is unrelated.
+    /// Never negative.
+    PulseTiming,
+    /// Height of a sudden peak that the reference does not have, dB over what
+    /// surrounds it. Never negative.
+    Clicks,
+}
+
+impl Property {
+    /// Every property, in the order [`Comparison::tracks`] holds them.
+    pub const ALL: [Self; 8] = [
+        Self::Loudness,
+        Self::Voicing,
+        Self::Pitch,
+        Self::Timbre,
+        Self::Brightness,
+        Self::Clarity,
+        Self::PulseTiming,
+        Self::Clicks,
+    ];
+}
+
+/// One property over time.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Track {
+    /// What was measured.
+    pub property: Property,
+    /// Test minus reference per frame, in the unit of the property. Frame `t`
+    /// is centred at `(t + 0.5) * HOP_S` in the reference.
+    pub difference: Vec<f32>,
+}
+
+/// Result of [`compare`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct Comparison {
+    /// One track per [`Property::ALL`].
+    pub tracks: Vec<Track>,
+    /// Stretches that differ by more than their tolerance, worst first.
+    pub spots: Vec<Spot>,
+    /// Places where the test signal goes wrong, all properties taken together,
+    /// worst first.
+    pub moments: Vec<Moment>,
+    /// How much later the test signal runs, seconds. Taken out before
+    /// comparing.
+    pub delay_s: f64,
+    /// Constant gain of the test signal, dB. Taken out before comparing.
+    pub gain_db: f64,
+}
+
+/// Settings for [`compare`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CompareOptions {
+    /// Largest delay between the files to look for, seconds. Default 0.05.
+    pub max_delay_s: f64,
+    /// Moments this far below the loudest one, dB, are not compared.
+    /// Default 40.
+    pub silence_db: f64,
+    /// Multiplies every tolerance. Above 1 reports only larger differences.
+    /// Default 1.
+    pub tolerance: f64,
+}
+
+impl Default for CompareOptions {
+    fn default() -> Self {
+        Self {
+            max_delay_s: 0.05,
+            silence_db: 40.0,
+            tolerance: 1.0,
+        }
+    }
+}
+
+/// Compare `test` against `reference`, both mono at `sample_rate`.
+///
+/// Only the length the two share is compared.
+///
+/// # Errors
+/// [`Error::InvalidArgument`] when `sample_rate` is below 16 kHz, a signal is
+/// shorter than 0.1 s, a sample is not finite, or an option is negative.
+pub fn compare(
+    reference: &[f32],
+    test: &[f32],
+    sample_rate: u32,
+    options: CompareOptions,
+) -> Result<Comparison> {
+    let bad = |arg, reason| Err(Error::InvalidArgument { arg, reason });
+    if sample_rate < 16_000 {
+        return bad(
+            "sample_rate",
+            format!("needs 16000 or more, got {sample_rate}"),
+        );
+    }
+    let least = sample_rate as usize / 10;
+    if reference.len() < least || test.len() < least {
+        return bad(
+            "reference",
+            format!(
+                "both signals need 0.1 s, got {} and {} samples",
+                reference.len(),
+                test.len()
+            ),
+        );
+    }
+    if reference.iter().chain(test).any(|v| !v.is_finite()) {
+        return bad("test", "a sample is not finite".to_string());
+    }
+    let o = options;
+    if [o.max_delay_s, o.silence_db, o.tolerance]
+        .iter()
+        .any(|v| !v.is_finite() || *v < 0.0)
+    {
+        return bad("options", format!("values must be 0 or more: {o:?}"));
+    }
+    let rate = f64::from(sample_rate);
+    let (a, b, delay) = bands::line_up(reference, test, rate, o.max_delay_s)?;
+    let (tracks, weight, gain_db) = tracks::measure(&a, &b, sample_rate, o.silence_db)?;
+    let spots = spots::find(&tracks, &weight, o.tolerance);
+    let moments = spots::moments(&tracks, &weight, o.tolerance);
+    Ok(Comparison {
+        tracks,
+        spots,
+        moments,
+        delay_s: delay as f64 / rate,
+        gain_db,
+    })
+}

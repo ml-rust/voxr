@@ -10,6 +10,7 @@ Each release must have a non-empty section here before it can be tagged — `.gi
 
 - `track_pitch` follows the pitch of speech as one continuous path, for rebuilding a voice. `estimate_pitch` stays the choice for average pitch statistics.
 - `track_pitch` can also find creaky voice, whose pulses are too slow or uneven for a normal pitch. Set `TrackOptions::creak` to turn it on.
+- `compare` shows where a copy of a recording goes wrong, and whether it is the loudness, pitch, tone, breath, pulse timing or a click. Both files must keep the same timing.
 
 ### Fixed
 

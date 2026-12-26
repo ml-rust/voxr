@@ -1,0 +1,242 @@
+//! Spectra, filtered bands and fine envelopes shared by every property.
+
+use numr::algorithm::fft::{FftAlgorithms, FftNormalization};
+use numr::dtype::Complex64;
+use numr::runtime::cpu::{CpuClient, CpuDevice, CpuRuntime};
+use numr::tensor::Tensor;
+
+use crate::error::Result;
+
+/// Bands of the mel spectrum, 100 Hz to 7.2 kHz.
+pub(super) const MEL: usize = 24;
+/// Upper edges, Hz, of the bands whose fine envelope is followed.
+/// The last holds everything above speech's strongest treble, where a click
+/// stands out most.
+pub(super) const EDGES: [f64; 6] = [800.0, 1600.0, 2600.0, 3800.0, 5400.0, f64::INFINITY];
+/// Fine envelope steps per second.
+pub(super) const FINE: f64 = 1000.0;
+/// Frames transformed in one batch.
+const BATCH: usize = 256;
+
+/// Power spectra of Hann windows of `len` samples centred on `centres`.
+fn spectra(
+    x: &[f32],
+    centres: &[usize],
+    len: usize,
+    mut each: impl FnMut(usize, &[Complex64]),
+) -> Result<usize> {
+    let n = len.next_power_of_two();
+    let window: Vec<f32> = (0..len)
+        .map(|i| {
+            let a = std::f64::consts::TAU * (i as f64 + 0.5) / len as f64;
+            (0.5 - 0.5 * a.cos()) as f32
+        })
+        .collect();
+    let device = CpuDevice::new();
+    let client = CpuClient::new(device.clone());
+    for (part, group) in centres.chunks(BATCH).enumerate() {
+        let mut frames = vec![0.0f32; group.len() * n];
+        for (row, &c) in frames.chunks_exact_mut(n).zip(group) {
+            for (i, (slot, w)) in row.iter_mut().zip(&window).enumerate() {
+                if let Some(v) = (c + i).checked_sub(len / 2).and_then(|j| x.get(j)) {
+                    *slot = v * w;
+                }
+            }
+        }
+        let input = Tensor::<CpuRuntime>::from_slice(&frames, &[group.len(), n], &device)?;
+        let out: Vec<Complex64> = client
+            .rfft(&input, FftNormalization::None)?
+            .contiguous()?
+            .try_to_vec()?;
+        for (i, row) in out.chunks_exact(n / 2 + 1).enumerate() {
+            each(part * BATCH + i, row);
+        }
+    }
+    Ok(n)
+}
+
+fn power(c: &Complex64) -> f64 {
+    f64::from(c.re).powi(2) + f64::from(c.im).powi(2)
+}
+
+/// Energy per mel band and 5 ms frame, over 25 ms.
+pub(super) fn mel(x: &[f32], rate: f64, frames: usize) -> Result<Vec<[f64; MEL]>> {
+    let hz_mel = |f: f64| 1127.0 * (1.0 + f / 700.0).ln();
+    let (lo, hi) = (hz_mel(100.0), hz_mel(7200.0));
+    let centres = centres(frames, super::HOP_S, rate);
+    let len = (0.025 * rate) as usize;
+    let n = len.next_power_of_two();
+    // Triangles: a bin at position `p` shares its energy between the bands
+    // below and above it.
+    let place: Vec<f64> = (0..=n / 2)
+        .map(|k| (hz_mel(k as f64 * rate / n as f64) - lo) / (hi - lo) * (MEL + 1) as f64)
+        .collect();
+    let mut out = vec![[0.0; MEL]; frames];
+    spectra(x, &centres, len, |t, row| {
+        for (c, p) in row.iter().zip(&place).filter(|(_, p)| **p > 0.0) {
+            let (band, share, e) = (*p as usize, p.fract(), power(c));
+            if (1..=MEL).contains(&band) {
+                out[t][band - 1] += e * (1.0 - share);
+            }
+            if band < MEL {
+                out[t][band] += e * share;
+            }
+        }
+    })?;
+    Ok(out)
+}
+
+/// Loudness inside each of [`EDGES`] every millisecond, over 4 ms.
+pub(super) fn fine(x: &[f32], rate: f64) -> Result<Vec<[f64; EDGES.len()]>> {
+    let steps = (x.len() as f64 / rate * FINE) as usize;
+    let len = (0.004 * rate) as usize;
+    let n = len.next_power_of_two();
+    let band: Vec<Option<usize>> = (0..=n / 2)
+        .map(|k| {
+            let hz = k as f64 * rate / n as f64;
+            EDGES.iter().position(|e| hz > 0.0 && hz < *e)
+        })
+        .collect();
+    let mut out = vec![[0.0; EDGES.len()]; steps];
+    spectra(x, &centres(steps, 1.0 / FINE, rate), len, |t, row| {
+        for (c, b) in row.iter().zip(&band) {
+            if let Some(b) = b {
+                out[t][*b] += power(c);
+            }
+        }
+        out[t].iter_mut().for_each(|v| *v = v.sqrt());
+    })?;
+    Ok(out)
+}
+
+fn centres(count: usize, hop_s: f64, rate: f64) -> Vec<usize> {
+    (0..count)
+        .map(|t| ((t as f64 + 0.5) * hop_s * rate) as usize)
+        .collect()
+}
+
+/// `x` between `lo` and `hi` Hz, with soft edges and no delay.
+pub(super) fn band_pass(x: &[f32], rate: f64, lo: f64, hi: f64) -> Result<Vec<f32>> {
+    let n = (x.len() + rate as usize / 10).next_power_of_two();
+    let mut padded = x.to_vec();
+    padded.resize(n, 0.0);
+    let device = CpuDevice::new();
+    let client = CpuClient::new(device.clone());
+    let input = Tensor::<CpuRuntime>::from_slice(&padded, &[n], &device)?;
+    let mut bins: Vec<Complex64> = client
+        .rfft(&input, FftNormalization::None)?
+        .contiguous()?
+        .try_to_vec()?;
+    let soft = 30.0;
+    for (k, c) in bins.iter_mut().enumerate() {
+        let hz = k as f64 * rate / n as f64;
+        let g = 1.0 / (1.0 + ((lo - hz) / soft).exp()) / (1.0 + ((hz - hi) / soft).exp());
+        c.re *= g as f32;
+        c.im *= g as f32;
+    }
+    let bins = Tensor::<CpuRuntime>::from_slice(&bins, &[n / 2 + 1], &device)?;
+    let mut out: Vec<f32> = client
+        .irfft(&bins, Some(n), FftNormalization::Backward)?
+        .contiguous()?
+        .try_to_vec()?;
+    out.truncate(x.len());
+    Ok(out)
+}
+
+/// Both signals without the delay between them, cut to one length, and that
+/// delay in samples.
+///
+/// The same waveform is matched to the sample. A rebuilt voice, whose pulses
+/// lie elsewhere in their periods, is matched by its loudness alone.
+pub(super) fn line_up(
+    a: &[f32],
+    b: &[f32],
+    rate: f64,
+    max_s: f64,
+) -> Result<(Vec<f32>, Vec<f32>, isize)> {
+    let reach = (max_s * FINE) as isize;
+    let (p, q) = (fine(a, rate)?, fine(b, rate)?);
+    let sharp = agreement(&rises(&p, 0), &rises(&q, 0), reach);
+    let best = sharp.iter().fold(0.0, |m: f64, s| m.max(s.1));
+    let match_at = |d: isize| -> f64 {
+        let (mut dot, mut u, mut v) = (0.0, 1e-12, 1e-12);
+        for (i, x) in a.iter().enumerate() {
+            if let Some(y) = i.checked_add_signed(d).and_then(|j| b.get(j)) {
+                let (x, y) = (f64::from(*x), f64::from(*y));
+                dot += x * y;
+                u += x * x;
+                v += y * y;
+            }
+        }
+        dot / f64::sqrt(u * v)
+    };
+    // Envelopes a pitch period apart agree nearly as well as the right ones,
+    // so every good candidate is tried on the waveform.
+    let near = if reach > 0 {
+        (0.0005 * rate).ceil() as isize
+    } else {
+        0
+    };
+    let mut tried: Vec<isize> = sharp
+        .iter()
+        .filter(|s| s.1 >= 0.7 * best)
+        .map(|s| (s.0 as f64 * rate / FINE).round() as isize)
+        .flat_map(|c| c - near..=c + near)
+        .collect();
+    tried.sort_unstable_by_key(|d| (d.abs(), *d));
+    tried.dedup();
+    let (exact, fit) = tried
+        .into_iter()
+        .map(|d| (d, match_at(d)))
+        .fold((0, f64::NEG_INFINITY), |m, x| if x.1 > m.1 { x } else { m });
+    let shift = if fit > SAME_WAVE {
+        exact
+    } else {
+        // Smoothed over 20 ms, longer than any voice period.
+        let slow = agreement(&rises(&p, 10), &rises(&q, 10), reach);
+        let best = slow.iter().fold(0.0, |m: f64, s| m.max(s.1));
+        // The peak is broad: the shortest delay that is as good will do.
+        let d = slow.iter().find(|s| s.1 >= 0.98 * best).map_or(0, |s| s.0);
+        (d as f64 * rate / FINE).round() as isize
+    };
+    let (a, b) = if shift >= 0 {
+        (a, &b[(shift as usize).min(b.len())..])
+    } else {
+        (&a[shift.unsigned_abs().min(a.len())..], b)
+    };
+    let n = a.len().min(b.len());
+    Ok((a[..n].to_vec(), b[..n].to_vec(), shift))
+}
+
+/// Correlation above which two files hold the same waveform.
+const SAME_WAVE: f64 = 0.9;
+
+/// Rises and falls of the loudness, averaged over `half` steps either side: a
+/// steady hum says nothing about time.
+fn rises(x: &[[f64; EDGES.len()]], half: usize) -> Vec<f64> {
+    let mut sum = vec![0.0];
+    for v in x {
+        sum.push(sum[sum.len() - 1] + v.iter().sum::<f64>());
+    }
+    let mean = |i: usize| {
+        let (from, to) = (i.saturating_sub(half), (i + half + 1).min(x.len()));
+        (sum[to] - sum[from]) / (to - from) as f64
+    };
+    (1..x.len()).map(|i| mean(i) - mean(i - 1)).collect()
+}
+
+/// Agreement of `b` moved by each shift within `reach` steps, nearest first.
+fn agreement(a: &[f64], b: &[f64], reach: isize) -> Vec<(isize, f64)> {
+    let mut shifts: Vec<isize> = (-reach..=reach).collect();
+    shifts.sort_unstable_by_key(|d| (d.abs(), *d));
+    shifts
+        .into_iter()
+        .map(|d| {
+            let pairs = a
+                .iter()
+                .enumerate()
+                .filter_map(|(i, v)| Some(v * b.get(i.checked_add_signed(d)?)?));
+            (d, pairs.sum())
+        })
+        .collect()
+}
