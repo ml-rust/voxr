@@ -120,13 +120,31 @@ pub(super) fn measure(
         mean(3000.0..7200.0) - mean(100.0..1000.0)
     };
 
+    // A voice far under its own loudest is not heard, however loud the hiss
+    // over it is: the hum inside a "z".
+    let hum = |l: &Look| -> Vec<bool> {
+        let half = (0.015 * rate) as isize;
+        let e: Vec<f64> = (0..frames)
+            .map(|t| {
+                energy(
+                    &l.clean[0],
+                    ((t as f64 + 0.5) * HOP_S * rate) as isize,
+                    half,
+                )
+            })
+            .collect();
+        let floor = top(&e) * 10f64.powf(-VOICE_DB / 10.0);
+        e.iter().map(|v| *v > floor).collect()
+    };
+    let (hum_a, hum_b) = (hum(&p), hum(&q));
+    let heard = |t: usize| both(t) && (hum_a[t] || hum_b[t]);
     let voiced = |l: &Look, t: usize| f64::from(l.pitch.f0[t].is_some());
     // The tracker must be on the line in one and sure in the other: two
     // borderline frames may fall either way.
     let differs = |t: usize| {
         let d = voiced(&q, t) - voiced(&p, t);
         let sure = (q.pitch.strength[t] - p.pitch.strength[t]).abs() > 0.2;
-        if sure && both(t) { d } else { 0.0 }
+        if sure && heard(t) { d } else { 0.0 }
     };
     let voicing = |t: usize| {
         let near = t.saturating_sub(2)..(t + 3).min(frames);
@@ -138,7 +156,8 @@ pub(super) fn measure(
         // The rate of creaky pulses is no melody.
         // A guess in either signal is no melody either.
         (Some(x), Some(y))
-            if !p.pitch.creak[t]
+            if heard(t)
+                && !p.pitch.creak[t]
                 && !q.pitch.creak[t]
                 && p.pitch.strength[t].min(q.pitch.strength[t]) > 0.8 =>
         {
@@ -152,15 +171,15 @@ pub(super) fn measure(
         _ => None,
     };
     let clarity = |t: usize| {
-        let hz = p.pitch.f0[t].filter(|_| both(t))?;
+        let hz = p.pitch.f0[t].filter(|_| heard(t))?;
         let c = centre(t);
         let half = (0.015 * rate) as isize;
         let energy = |l: &Look| [0, 1].map(|b| energy(&l.clean[b], c, half));
         let (x, y) = (energy(&p), energy(&q));
         // A band 50 dB under the other holds rounding noise, not voice.
-        let heard = |b: usize| x[b] > 1e-5 * x[1 - b] || y[b] > 1e-5 * y[1 - b];
+        let sounds = |b: usize| x[b] > 1e-5 * x[1 - b] || y[b] > 1e-5 * y[1 - b];
         let d = [0, 1].map(|b| {
-            if heard(b) {
+            if sounds(b) {
                 repeats(&q.clean[b], c, rate / hz) - repeats(&p.clean[b], c, rate / hz)
             } else {
                 0.0
@@ -169,7 +188,7 @@ pub(super) fn measure(
         Some((d[0] + d[1]) / 2.0)
     };
     let timing = |t: usize| {
-        let hz = p.pitch.f0[t].filter(|_| both(t))?;
+        let hz = p.pitch.f0[t].filter(|_| heard(t))?;
         let c = ((t as f64 + 0.5) * HOP_S * FINE) as isize;
         let slip = (0.5 * FINE / hz).ceil() as isize;
         Some(1.0 - together(&p.fine, &q.fine, c, slip))
@@ -196,7 +215,7 @@ pub(super) fn measure(
                 }
                 match property {
                     Property::Loudness => Some(loudness(t)),
-                    Property::Voicing => both(t).then(|| voicing(t)),
+                    Property::Voicing => heard(t).then(|| voicing(t)),
                     Property::Pitch => pitch(t),
                     Property::Timbre => both(t).then(|| timbre(t)),
                     Property::Brightness => both(t).then(|| brightness(t)),
@@ -221,6 +240,9 @@ pub(super) fn measure(
     };
     Ok((tracks, (0..frames).map(weight).collect(), gain))
 }
+
+/// How far under its loudest moment a voice is still heard, dB.
+const VOICE_DB: f64 = 35.0;
 
 /// Level of a frame that holds nothing but the last bits of a 24-bit file.
 const NO_SOUND_DB: f64 = -100.0;

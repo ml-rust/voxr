@@ -269,3 +269,27 @@ fn what_cannot_be_measured_is_marked() {
     let voiced = (0.28 / voxr::compare::HOP_S) as usize;
     assert!(track(Property::Pitch).measured[voiced]);
 }
+
+#[test]
+fn a_hum_far_under_a_hiss_is_not_missed() {
+    // The last syllable is a "z": loud hiss with a voice 45 dB under the rest.
+    let mut state = 11u64;
+    let x = voice(RATE, melody);
+    let hiss: Vec<f32> = x.iter().map(|_| noise(&mut state)).collect();
+    let (_, hiss) = split(&hiss, 0.8);
+    let z = |hum: f32| -> Vec<f32> {
+        (0..x.len())
+            .map(|i| {
+                if i < at(1.1) {
+                    x[i]
+                } else {
+                    hum * x[i] + 0.1 * hiss[i]
+                }
+            })
+            .collect()
+    };
+    let c = run(&z(0.0056), &z(0.0));
+    assert!(c.spots.is_empty(), "{:?}", c.spots);
+    let c = run(&z(0.2), &z(0.0));
+    assert!(!c.spots.is_empty());
+}
