@@ -399,3 +399,27 @@ fn errors_that_cancel_still_show() {
         same.bands
     );
 }
+
+#[test]
+fn a_blurred_vowel_shows_in_its_notes() {
+    let x = breathy(1.0, 1.0, 3);
+    // An echo after 0.6 ms digs a hole at 833 Hz and lifts its surroundings.
+    let late = (0.0006 * RATE as f32) as usize;
+    let y: Vec<f32> = (0..x.len())
+        .map(|i| x[i] + 0.4 * i.checked_sub(late).map_or(0.0, |j| x[j]))
+        .collect();
+    let error = |c: &Comparison, from: f64| {
+        let band = c.bands.iter().find(|b| b.from_hz == from);
+        band.and_then(|b| b.notes_error_db).expect("clear voice")
+    };
+    let c = run(&x, &y);
+    // From 20 log(1.4) to 20 log(0.6) is 7.4 dB.
+    assert!(error(&c, 500.0) > 2.0, "{:?}", c.bands);
+    // Another take of the same breath leaves the notes alone.
+    let c = run(&x, &breathy(1.0, 1.0, 5));
+    assert!(
+        error(&c, 60.0) < 0.3 && error(&c, 500.0) < 0.6,
+        "{:?}",
+        c.bands
+    );
+}

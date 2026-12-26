@@ -14,7 +14,7 @@ pub struct Spot {
     /// Largest difference inside, with its sign, in the property's unit.
     pub difference: f32,
     /// Where most of the difference lies, Hz, for the properties measured by
-    /// range: breath and distortion.
+    /// range: breath, distortion and notes.
     pub range_hz: Option<(f64, f64)>,
     /// How many tolerances the difference is over the stretch, longer
     /// and louder stretches counting more. The order of [`Comparison::spots`](super::Comparison::spots).
@@ -42,6 +42,7 @@ fn tolerance(p: Property) -> (f64, usize) {
         Property::Clicks => (6.0, 1),
         Property::Breath => (7.5, 3),
         Property::Distortion => (4.8, 3),
+        Property::Notes => (3.5, 3),
     }
 }
 

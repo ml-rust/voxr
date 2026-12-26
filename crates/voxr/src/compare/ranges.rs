@@ -99,6 +99,7 @@ pub(super) fn measure(a: &[f32], b: &[f32], given: &Given) -> Result<Ranges> {
             distortion_db: mean(&distortion[r], given.weight),
             level_error_db: size(&steady[r], given.weight),
             breath_error_db: size(&smoothed[r], given.weight),
+            notes_error_db: None,
         })
         .collect();
     Ok(Ranges {
