@@ -250,6 +250,26 @@ fn loud_low_pulses_do_not_decide_the_delay() {
     assert!(c.delay_s.abs() < 0.0025, "{}", c.delay_s);
 }
 
+/// One part breath in a hundred or in five hundred: both are a clean voice.
+#[test]
+fn nearly_clean_voice_counts_as_clean() {
+    let x = voice(RATE, melody);
+    let mut state = 11u64;
+    let mut held = 0.0;
+    let y: Vec<f32> = x
+        .iter()
+        .map(|v| {
+            // Kept under 1 kHz or so, where the voice is strong.
+            held += 0.2 * (noise(&mut state) - held);
+            v + 0.035 * held
+        })
+        .collect();
+    let c = run(&x, &y);
+    let low = c.bands.iter().find(|b| b.to_hz == 500.0).expect("range");
+    let off = low.breath_error_db.expect("breath");
+    assert!(off < 1.0, "{off}");
+}
+
 #[test]
 fn finds_a_whistle_above_speech() {
     let x = voice(RATE, melody);

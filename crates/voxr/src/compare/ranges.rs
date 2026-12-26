@@ -48,9 +48,12 @@ fn edges(rate: f64) -> Vec<(f64, f64)> {
 }
 
 /// Breath against voice in dB, from how well neighbouring periods agree.
-/// Below -23 dB nothing can be told, above 10 dB there is no voice left.
-fn breath_db(repeats: f64) -> f64 {
-    let breath = (1.0 - repeats).clamp(0.005, 0.91);
+/// Above 10 dB there is no voice left. Below -23 dB nothing can be told; in a
+/// range that ends at 1 kHz or lower, below -15 dB: the strong voice there
+/// covers so little breath, and a change of pitch alone gives as much.
+fn breath_db(repeats: f64, range_to_hz: f64) -> f64 {
+    let least = if range_to_hz <= 1000.0 { 0.03 } else { 0.005 };
+    let breath = (1.0 - repeats).clamp(least, 0.91);
     10.0 * (breath / (1.0 - breath)).log10()
 }
 
@@ -151,7 +154,7 @@ fn breath_in(
     Ok((0..given.frames)
         .map(|t| {
             let hz = given.hz[t].filter(|_| u[t] > floor_u && v[t] > floor_v)?;
-            let look = |x: &[f32]| breath_db(bands::repeats_exactly(x, centre(t), rate / hz));
+            let look = |x: &[f32]| breath_db(bands::repeats_exactly(x, centre(t), rate / hz), to);
             Some(look(&y) - look(&x))
         })
         .collect())
