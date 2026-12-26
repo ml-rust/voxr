@@ -10,12 +10,12 @@
 //! defines that range type.
 
 use crate::error::{Error, Result};
+use crate::resample::resample;
 #[cfg(feature = "vad")]
 use crate::vad::SpeechSegment;
 use crate::whisper::bundle::WhisperBundle;
 use crate::whisper::dtw;
 use crate::whisper::words::{self, WordTiming};
-use boostr::model::audio::mel::{MelOptions, compute_mel_spectrogram_with};
 use boostr::model::audio::{WhisperClient, alignment_matrix};
 use numr::dtype::DType;
 use numr::ops::{SortingOps, StatisticalOps};
@@ -72,22 +72,34 @@ pub struct Transcription {
 }
 
 impl<R: Runtime<DType = DType>> WhisperBundle<R> {
-    /// Compute the Whisper mel spectrogram and return `(mel_values, hop_length)`.
-    ///
-    /// Reuses `self.mel_frontend` when `sample_rate` is 16 kHz, falling back to
-    /// [`compute_mel_spectrogram_with`] for other sample rates.
-    fn compute_mel(&self, samples: &[f32], sample_rate: usize) -> Result<(Vec<f32>, usize)> {
-        if sample_rate == self.mel_frontend.sample_rate() {
-            let mel = self.mel_frontend.compute(samples)?;
-            Ok((mel, self.mel_frontend.options().hop_length))
+    /// Compute the Whisper mel spectrogram, resampling to 16 kHz first when
+    /// `sample_rate` is another rate. Returns `(mel_values, num_frames)`, where
+    /// `num_frames` counts the frames of the audio itself, without the padding.
+    pub(super) fn compute_mel(
+        &self,
+        samples: &[f32],
+        sample_rate: usize,
+    ) -> Result<(Vec<f32>, usize)> {
+        let model_rate = self.mel_frontend.sample_rate();
+        let resampled;
+        let samples = if sample_rate == model_rate {
+            samples
         } else {
-            let mel_opts = MelOptions::whisper(self.num_mel_bins, sample_rate);
-            let mel = compute_mel_spectrogram_with(samples, sample_rate, &mel_opts)?;
-            Ok((mel, mel_opts.hop_length))
-        }
+            let rate = |rate: usize| {
+                u32::try_from(rate).map_err(|_| Error::InvalidArgument {
+                    arg: "sample_rate",
+                    reason: format!("{rate} Hz does not fit in a u32"),
+                })
+            };
+            resampled = resample(samples, rate(sample_rate)?, rate(model_rate)?)?;
+            &resampled
+        };
+        let mel = self.mel_frontend.compute(samples)?;
+        Ok((mel, samples.len() / self.mel_frontend.options().hop_length))
     }
 
-    /// Transcribe one utterance. `samples` must be mono at `sample_rate`.
+    /// Transcribe one utterance. `samples` must be mono at `sample_rate`, and are
+    /// resampled to 16 kHz when that is another rate.
     ///
     /// Audio longer than 30 s is **rejected**, not truncated: Whisper's encoder
     /// takes a fixed 30 s window, so a 20-minute recording otherwise yields a
@@ -126,7 +138,7 @@ impl<R: Runtime<DType = DType>> WhisperBundle<R> {
             });
         }
 
-        let (mel, _hop_length) = self.compute_mel(samples, sample_rate)?;
+        let (mel, _) = self.compute_mel(samples, sample_rate)?;
         if self.num_mel_bins == 0 || !mel.len().is_multiple_of(self.num_mel_bins) {
             return Err(Error::InvalidArgument {
                 arg: "samples",
@@ -232,7 +244,7 @@ impl<R: Runtime<DType = DType>> WhisperBundle<R> {
             });
         }
 
-        let (mel, hop_length) = self.compute_mel(samples, sample_rate)?;
+        let (mel, num_frames) = self.compute_mel(samples, sample_rate)?;
         if self.num_mel_bins == 0 || !mel.len().is_multiple_of(self.num_mel_bins) {
             return Err(Error::InvalidArgument {
                 arg: "samples",
@@ -284,13 +296,12 @@ impl<R: Runtime<DType = DType>> WhisperBundle<R> {
             return Ok((transcription, Vec::new()));
         }
 
-        // The real (unpadded) audio's raw mel-frame count, HF's own
-        // deprecated-fallback formula (`len(raw_speech) // hop_length`):
-        // `alignment_matrix` halves this itself to land on the encoder's
-        // downsampled frame count, so the raw count is passed through as-is.
-        let num_frames = samples.len() / hop_length;
         let prefix_len = prompt.len();
 
+        // `num_frames` is the real (unpadded) audio's raw mel-frame count, HF's
+        // own deprecated-fallback formula (`len(raw_speech) // hop_length`):
+        // `alignment_matrix` halves this itself to land on the encoder's
+        // downsampled frame count, so the raw count is passed through as-is.
         let matrix = alignment_matrix(
             client,
             &weights,
