@@ -1,7 +1,8 @@
 //! The difference between two lined-up signals, property by property.
 
-use super::bands::{self, EDGES, FINE, MEL};
-use super::{HOP_S, Property, Track};
+use super::bands::{self, EDGES, FINE, MEL, energy, repeats};
+use super::ranges::{self, Found, Given};
+use super::{Band, HOP_S, Property, Track};
 use crate::error::Result;
 use crate::pitch_track::{ContinuousPitch, TrackOptions, track_pitch};
 
@@ -47,14 +48,17 @@ fn db(power: f64) -> f64 {
     10.0 * (power + 1e-12).log10()
 }
 
-/// Tracks in the order of [`Property::ALL`], how much each frame counts, and
-/// the constant gain in dB.
-pub(super) fn measure(
-    a: &[f32],
-    b: &[f32],
-    sample_rate: u32,
-    silence_db: f64,
-) -> Result<(Vec<Track>, Vec<f64>, f64)> {
+pub(super) struct Measured {
+    /// In the order of [`Property::ALL`].
+    pub tracks: Vec<Track>,
+    /// How much each frame counts.
+    pub weight: Vec<f64>,
+    pub gain_db: f64,
+    pub bands: Vec<Band>,
+}
+
+/// The two signals against each other, property by property.
+pub(super) fn measure(a: &[f32], b: &[f32], sample_rate: u32, silence_db: f64) -> Result<Measured> {
     let rate = f64::from(sample_rate);
     let (p, q) = (look(a, sample_rate)?, look(b, sample_rate)?);
     let frames = p.level.len().min(q.level.len());
@@ -207,8 +211,34 @@ pub(super) fn measure(
             .fold(0.0, f64::max)
     };
 
+    // Loud moments are heard best: full weight down to 10 dB under the
+    // loudest, none at the silence floor.
+    let weight = |t: usize| {
+        let under = (top_a - p.level[t]).min(top_b - q.level[t]);
+        ((silence_db - under) / (silence_db - 10.0).max(1.0)).clamp(0.0, 1.0)
+    };
+    let weight: Vec<f64> = (0..frames).map(weight).collect();
+    let hz: Vec<Option<f64>> = (0..frames)
+        .map(|t| p.pitch.f0[t].filter(|_| heard(t)))
+        .collect();
+    let found = ranges::measure(
+        a,
+        b,
+        &Given {
+            rate,
+            frames,
+            gain_db: gain,
+            hz: &hz,
+            on: &(0..frames).map(on).collect::<Vec<_>>(),
+            weight: &weight,
+        },
+    )?;
+
+    let range_hz = |x: &[Found]| -> Vec<Option<(f64, f64)>> {
+        x.iter().map(|v| v.map(|v| found.edges[v.1])).collect()
+    };
     let track = |property| {
-        let found: Vec<Option<f64>> = (0..frames)
+        let values: Vec<Option<f64>> = (0..frames)
             .map(|t| {
                 if !on(t) {
                     return None;
@@ -222,23 +252,29 @@ pub(super) fn measure(
                     Property::Clarity => clarity(t),
                     Property::PulseTiming => timing(t),
                     Property::Clicks => Some(clicks(t)),
+                    Property::Breath => found.breath[t].map(|v| v.0),
+                    Property::Distortion => found.distortion[t].map(|v| v.0),
                 }
             })
             .collect();
         Track {
             property,
-            difference: found.iter().map(|d| d.unwrap_or(0.0) as f32).collect(),
-            measured: found.iter().map(Option::is_some).collect(),
+            difference: values.iter().map(|d| d.unwrap_or(0.0) as f32).collect(),
+            measured: values.iter().map(Option::is_some).collect(),
+            range_hz: match property {
+                Property::Breath => range_hz(&found.breath),
+                Property::Distortion => range_hz(&found.distortion),
+                _ => Vec::new(),
+            },
         }
     };
     let tracks = Property::ALL.into_iter().map(track).collect();
-    // Loud moments are heard best: full weight down to 10 dB under the
-    // loudest, none at the silence floor.
-    let weight = |t: usize| {
-        let under = (top_a - p.level[t]).min(top_b - q.level[t]);
-        ((silence_db - under) / (silence_db - 10.0).max(1.0)).clamp(0.0, 1.0)
-    };
-    Ok((tracks, (0..frames).map(weight).collect(), gain))
+    Ok(Measured {
+        tracks,
+        weight,
+        gain_db: gain,
+        bands: found.average,
+    })
 }
 
 /// How far under its loudest moment a voice is still heard, dB.
@@ -256,40 +292,10 @@ fn slipped(x: &[f32], c: isize, chosen: f64, other: f64) -> bool {
     repeats(x, c, other) > repeats(x, c, chosen) + margin
 }
 
-fn energy(x: &[f32], c: isize, half: isize) -> f64 {
-    let from = usize::try_from(c - half).unwrap_or(0).min(x.len());
-    let to = usize::try_from(c + half).unwrap_or(0).min(x.len());
-    x[from..to].iter().map(|v| f64::from(*v).powi(2)).sum()
-}
-
 fn median(x: impl Iterator<Item = f64>) -> f64 {
     let mut v: Vec<f64> = x.collect();
     v.sort_by(f64::total_cmp);
     v.get(v.len() / 2).copied().unwrap_or(0.0)
-}
-
-/// Similarity of two neighbouring periods around `c`, best within 7% of
-/// `period` samples.
-fn repeats(x: &[f32], c: isize, period: f64) -> f64 {
-    let at = |i: isize| {
-        usize::try_from(i)
-            .ok()
-            .and_then(|i| x.get(i))
-            .map_or(0.0, |v| f64::from(*v))
-    };
-    let (from, to) = ((period * 0.93) as isize, (period * 1.07).ceil() as isize);
-    (from..=to)
-        .map(|lag| {
-            let (mut dot, mut u, mut v) = (0.0, 1e-9, 1e-9);
-            for i in -lag..lag {
-                let (x, y) = (at(c + i - lag / 2), at(c + i - lag / 2 + lag));
-                dot += x * y;
-                u += x * x;
-                v += y * y;
-            }
-            dot / f64::sqrt(u * v)
-        })
-        .fold(0.0, f64::max)
 }
 
 /// Level under which sound at each frame is covered by louder sound just

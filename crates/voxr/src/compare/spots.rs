@@ -13,6 +13,9 @@ pub struct Spot {
     pub end_s: f64,
     /// Largest difference inside, with its sign, in the property's unit.
     pub difference: f32,
+    /// Where most of the difference lies, Hz, for the properties measured by
+    /// range: breath and distortion.
+    pub range_hz: Option<(f64, f64)>,
     /// How many tolerances the difference is over the stretch, longer
     /// and louder stretches counting more. The order of [`Comparison::spots`](super::Comparison::spots).
     pub severity: f64,
@@ -37,6 +40,8 @@ fn tolerance(p: Property) -> (f64, usize) {
         Property::Clarity => (0.25, 3),
         Property::PulseTiming => (0.65, 3),
         Property::Clicks => (6.0, 1),
+        Property::Breath => (7.5, 3),
+        Property::Distortion => (4.8, 3),
     }
 }
 
@@ -73,6 +78,7 @@ pub(super) fn find(tracks: &[Track], weight: &[f64], scale: f64) -> Vec<Spot> {
                 start_s: from as f64 * HOP_S,
                 end_s: (last + 1) as f64 * HOP_S,
                 difference: track.difference[peak],
+                range_hz: track.range_hz.get(peak).copied().flatten(),
                 severity: mean * (over.len() as f64 / least as f64).sqrt(),
             });
         }

@@ -293,3 +293,81 @@ fn a_hum_far_under_a_hiss_is_not_missed() {
     let c = run(&z(0.2), &z(0.0));
     assert!(!c.spots.is_empty());
 }
+
+/// A voice on one note with a hiss over it: `low` times as loud as usual under
+/// about 1.5 kHz and `high` times above.
+fn breathy(low: f32, high: f32, seed: u64) -> Vec<f32> {
+    let mut state = seed;
+    let x = voice(RATE, |_| 140.0);
+    let hiss: Vec<f32> = x.iter().map(|_| noise(&mut state)).collect();
+    let (under, over) = split(&hiss, 0.3);
+    (0..x.len())
+        .map(|i| x[i] + 0.01 * (low * under[i] + high * over[i]))
+        .collect()
+}
+
+#[test]
+fn breath_is_measured_in_decibels() {
+    for (gain, extra) in [(2.0f32, 6.0), (1.41, 3.0), (0.5, -6.0)] {
+        // Loud enough that half of it is still over the -23 dB that can be told.
+        let c = run(&breathy(2.0, 2.0, 3), &breathy(2.0 * gain, 2.0 * gain, 5));
+        // Under 1 kHz the voice covers this hiss, and it ends at 4 kHz.
+        for band in c
+            .bands
+            .iter()
+            .filter(|b| b.from_hz >= 1000.0 && b.to_hz <= 4000.0)
+        {
+            let found = band.breath_db.expect("voice in this range");
+            assert!((found - extra).abs() < 1.0, "{gain}: {band:?}");
+        }
+    }
+}
+
+#[test]
+fn breath_is_placed_in_its_range() {
+    let c = run(&breathy(1.0, 1.0, 3), &breathy(1.0, 3.0, 5));
+    let at = |from: f64| {
+        c.bands
+            .iter()
+            .find(|b| b.from_hz == from)
+            .and_then(|b| b.breath_db)
+    };
+    assert!(at(60.0).expect("voice").abs() < 1.0, "{:?}", c.bands);
+    assert!(at(2000.0).expect("voice") > 4.0, "{:?}", c.bands);
+}
+
+#[test]
+fn another_take_of_the_same_breath_is_no_distortion() {
+    let c = run(&breathy(1.0, 1.0, 3), &breathy(1.0, 1.0, 5));
+    for band in &c.bands {
+        assert!(band.distortion_db.expect("heard") < 1.5, "{band:?}");
+        assert!(band.breath_db.expect("voiced").abs() < 1.0, "{band:?}");
+        assert!(band.level_db.expect("heard").abs() < 1.0, "{band:?}");
+    }
+    let wrong = |p| c.spots.iter().any(|s| s.property == p);
+    assert!(
+        !wrong(Property::Distortion) && !wrong(Property::Breath),
+        "{:?}",
+        c.spots
+    );
+}
+
+#[test]
+fn a_whistle_is_named_with_its_frequency() {
+    for (hz, loud) in [(2500.0f32, 0.05), (5000.0, 0.02), (9000.0, 0.02)] {
+        let x = breathy(1.0, 1.0, 3);
+        let mut y = x.clone();
+        for (i, v) in y.iter_mut().enumerate().take(at(1.0)).skip(at(0.7)) {
+            *v += loud * (std::f32::consts::TAU * hz * i as f32 / RATE as f32).sin();
+        }
+        let c = run(&x, &y);
+        let spot = c.spots.iter().find(|s| s.property == Property::Distortion);
+        let spot = spot.unwrap_or_else(|| panic!("{hz}: {:?}", c.spots));
+        let (from, to) = spot.range_hz.expect("a range");
+        assert!((from..to).contains(&f64::from(hz)), "{hz}: {spot:?}");
+        assert!(
+            (spot.start_s - 0.7).abs() < 0.05 && (spot.end_s - 1.0).abs() < 0.05,
+            "{spot:?}"
+        );
+    }
+}
