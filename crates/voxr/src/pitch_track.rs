@@ -34,7 +34,7 @@ pub struct TrackOptions {
     pub switch: f64,
     /// Cost per octave outside the speaker's own range, which is half an octave
     /// either side of their middle pitch. It stops slips to a half or a third
-    /// of the pitch. 0 turns it off. Default 0.5.
+    /// of the pitch. 0 turns it off. Default 0.2.
     pub range: f64,
     /// Also look for creaky voice, whose pulses are too slow or too uneven to
     /// repeat like a pitch. Those frames get the rate of their own pulses as
@@ -53,7 +53,7 @@ impl Default for TrackOptions {
             silence_db: 45.0,
             octave_jump: 0.6,
             switch: 0.2,
-            range: 0.5,
+            range: 0.2,
             creak: false,
         }
     }
