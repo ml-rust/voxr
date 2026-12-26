@@ -22,6 +22,7 @@
 //! (<https://github.com/farhan-syah/motion-video-skill>). Docs here call it
 //! "the motion-video skill" or "the skill".
 
+mod creak;
 pub mod enhance;
 pub mod error;
 pub mod eval;

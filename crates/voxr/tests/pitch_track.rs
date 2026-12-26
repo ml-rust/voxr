@@ -135,3 +135,63 @@ fn rejects_bad_arguments() {
     // Shorter than one period still answers.
     assert!(track_pitch(&x[..150], RATE, d).is_ok());
 }
+
+/// Decaying 600 Hz rings at the given moments, seconds.
+fn pulses(seconds: f64, at: &[f64], breath: f32) -> Vec<f32> {
+    let mut state = 0x9E37_79B9_7F4A_7C15u64;
+    (0..(seconds * f64::from(RATE)) as usize)
+        .map(|i| {
+            let s = i as f64 / f64::from(RATE);
+            let v: f64 = at
+                .iter()
+                .filter(|a| s >= **a)
+                .map(|a| (-(s - a) * 500.0).exp() * (std::f64::consts::TAU * 600.0 * (s - a)).sin())
+                .sum();
+            0.3 * v as f32 + breath * noise(&mut state)
+        })
+        .collect()
+}
+
+#[test]
+fn finds_creaky_voice_only_when_asked() {
+    // Gaps of 17 to 31 ms, no two neighbours alike.
+    let at = [0.10, 0.117, 0.141, 0.160, 0.191, 0.213, 0.240];
+    let x = pulses(0.4, &at, 0.0005);
+    let plain = track_pitch(&x, RATE, TrackOptions::default()).expect("track_pitch");
+    assert!(plain.creak.iter().all(|c| !c));
+
+    let opts = TrackOptions {
+        creak: true,
+        ..Default::default()
+    };
+    let p = track_pitch(&x, RATE, opts).expect("track_pitch");
+    let inside: Vec<usize> = (21..48).collect();
+    let found = inside.iter().filter(|t| p.f0[**t].is_some()).count();
+    assert!(
+        found * 10 >= inside.len() * 9,
+        "{found} of {}",
+        inside.len()
+    );
+    // Between the pulses at 0.160 and 0.191 the rate is their own.
+    let f = p.f0[35].expect("creak");
+    assert!((f - 1.0 / 0.031).abs() < 2.0, "{f} Hz");
+    // Nothing before the first pulse or well after the last.
+    assert!((0..18).chain(56..80).all(|t| p.f0[t].is_none()));
+}
+
+#[test]
+fn creak_is_not_found_in_noise_or_lone_clicks() {
+    let opts = TrackOptions {
+        creak: true,
+        ..Default::default()
+    };
+    let mut state = 0x1234_5678_9ABC_DEF1u64;
+    let hiss: Vec<f32> = (0..RATE).map(|_| 0.2 * noise(&mut state)).collect();
+    let p = track_pitch(&hiss, RATE, opts).expect("track_pitch");
+    let share = p.creak.iter().filter(|c| **c).count() as f64 / p.creak.len() as f64;
+    assert!(share < 0.03, "{share}");
+
+    let clicks = pulses(1.0, &[0.2, 0.5, 0.8], 0.0005);
+    let p = track_pitch(&clicks, RATE, opts).expect("track_pitch");
+    assert!(p.creak.iter().all(|c| !c));
+}
