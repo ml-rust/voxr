@@ -283,8 +283,7 @@ pub(super) fn line_up(
     let shift = if fit > SAME_WAVE {
         exact
     } else {
-        // Smoothed over 20 ms, longer than any voice period.
-        let slow = agreement(&rises(&p, 10), &rises(&q, 10), reach);
+        let slow = slow_agreement(&p, &q, reach);
         let best = slow.iter().fold(0.0, |m: f64, s| m.max(s.1));
         // The peak is broad: the shortest delay that is as good will do.
         let d = slow.iter().find(|s| s.1 >= 0.98 * best).map_or(0, |s| s.0);
@@ -315,6 +314,41 @@ fn rises(x: &[[f64; EDGES.len()]], half: usize) -> Vec<f64> {
         (sum[to] - sum[from]) / (to - from) as f64
     };
     (1..x.len()).map(|i| mean(i) - mean(i - 1)).collect()
+}
+
+/// Agreement of the rises and falls in every range, each counting the same and
+/// in decibels: by plain loudness the loudest range alone would decide, and a
+/// few strong pulses in it move the answer by milliseconds. Smoothed over
+/// 20 ms, longer than most voice periods.
+fn slow_agreement(
+    a: &[[f64; EDGES.len()]],
+    b: &[[f64; EDGES.len()]],
+    reach: isize,
+) -> Vec<(isize, f64)> {
+    let one = |x: &[[f64; EDGES.len()]], band: usize| {
+        let top = x.iter().map(|v| v[band]).fold(1e-30, f64::max);
+        let db: Vec<[f64; EDGES.len()]> = x
+            .iter()
+            .map(|v| {
+                let mut only = [0.0; EDGES.len()];
+                // 80 dB under the loudest moment is silence.
+                only[band] = (v[band] / top + 1e-4).log10();
+                only
+            })
+            .collect();
+        let mut rise = rises(&db, 10);
+        let size = rise.iter().map(|v| v * v).sum::<f64>().sqrt();
+        // A range without any change says nothing.
+        rise.iter_mut().for_each(|v| *v /= size.max(1e-9));
+        rise
+    };
+    (0..EDGES.len())
+        .map(|band| agreement(&one(a, band), &one(b, band), reach))
+        .reduce(|mut sum, band| {
+            sum.iter_mut().zip(band).for_each(|(s, g)| s.1 += g.1);
+            sum
+        })
+        .unwrap_or_default()
 }
 
 /// Agreement of `b` moved by each shift within `reach` steps, nearest first.

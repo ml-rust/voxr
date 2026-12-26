@@ -217,6 +217,39 @@ fn an_early_copy_keeps_the_time_of_the_reference() {
     assert!((c.moments[0].at_s - 0.8).abs() < 0.06, "{:?}", c.moments[0]);
 }
 
+/// A few strong low pulses that come at another moment must not move the whole
+/// recording: the other ranges say where it belongs.
+#[test]
+fn loud_low_pulses_do_not_decide_the_delay() {
+    let mut state = 7u64;
+    let hiss: Vec<f32> = (0..at(1.6)).map(|_| noise(&mut state)).collect();
+    // Quiet hiss in short bursts, the same in both; no waveform is the same.
+    let make = |shift: f64, flip: bool| -> Vec<f32> {
+        (0..at(1.6))
+            .map(|i| {
+                let s = i as f64 / f64::from(RATE);
+                let burst = (-((s % 0.2 - 0.1) / 0.02).powi(2)).exp() as f32;
+                let hz = if flip { 110.0 } else { 170.0 };
+                let low: f64 = [0.35, 0.8, 1.25]
+                    .iter()
+                    .map(|c| {
+                        let d = s - c - shift;
+                        (-(d / 0.012).powi(2)).exp() * (std::f64::consts::TAU * hz * d).cos()
+                    })
+                    .sum();
+                let h = if flip {
+                    hiss[hiss.len() - 1 - i]
+                } else {
+                    hiss[i]
+                };
+                0.05 * burst * h + 0.4 * low as f32
+            })
+            .collect()
+    };
+    let c = run(&make(0.0, false), &make(0.005, true));
+    assert!(c.delay_s.abs() < 0.0025, "{}", c.delay_s);
+}
+
 #[test]
 fn finds_a_whistle_above_speech() {
     let x = voice(RATE, melody);
