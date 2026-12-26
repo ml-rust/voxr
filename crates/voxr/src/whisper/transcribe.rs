@@ -157,15 +157,12 @@ impl<R: Runtime<DType = DType>> WhisperBundle<R> {
         }
         let tokens = self.model.generate(client, &encoded, &prompt, &gen_opts)?;
 
-        // `AnyTokenizer::decode` skips control tokens, but the bundled vocab
-        // spells timestamp ids as `<|t.tt|>` text, so they are filtered first.
+        // Decoding skips control tokens, but the bundled vocab spells timestamp
+        // ids as `<|t.tt|>` text, so they are filtered first. A token can hold
+        // part of a character, and a decode that reaches its budget can stop on
+        // one: that part becomes U+FFFD, as in HF, and the rest is kept.
         let (text_tokens, _) = words::text_tokens(&tokens, self.variant.first_timestamp_token_id());
-        let text = self
-            .tokenizer
-            .decode(&text_tokens)
-            .map_err(|e| Error::ModelError {
-                reason: format!("decoding {} whisper token ids: {e}", tokens.len()),
-            })?;
+        let text = self.tokenizer.decode_lossy(&text_tokens);
 
         Ok(Transcription {
             text,
@@ -268,12 +265,7 @@ impl<R: Runtime<DType = DType>> WhisperBundle<R> {
         let (text_tokens, text_positions) =
             words::text_tokens(&tokens, self.variant.first_timestamp_token_id());
 
-        let text = self
-            .tokenizer
-            .decode(&text_tokens)
-            .map_err(|e| Error::ModelError {
-                reason: format!("decoding {} whisper token ids: {e}", tokens.len()),
-            })?;
+        let text = self.tokenizer.decode_lossy(&text_tokens);
         let transcription = Transcription {
             text,
             tokens: tokens.clone(),
