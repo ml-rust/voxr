@@ -36,6 +36,11 @@ pub struct TrackOptions {
     /// either side of their middle pitch. It stops slips to a half or a third
     /// of the pitch. 0 turns it off. Default 0.5.
     pub range: f64,
+    /// Also look for creaky voice, whose pulses are too slow or too uneven to
+    /// repeat like a pitch. Those frames get the rate of their own pulses as
+    /// `f0`, which may lie below `min_hz`, and are marked in
+    /// [`ContinuousPitch::creak`]. Default `false`.
+    pub creak: bool,
 }
 
 impl Default for TrackOptions {
@@ -49,6 +54,7 @@ impl Default for TrackOptions {
             octave_jump: 0.6,
             switch: 0.2,
             range: 0.5,
+            creak: false,
         }
     }
 }
@@ -61,6 +67,8 @@ pub struct ContinuousPitch {
     /// Similarity of neighbouring periods at the chosen pitch, or at the best
     /// candidate where the frame is unvoiced. `[0, 1]`.
     pub strength: Vec<f64>,
+    /// Frames of creaky voice. All `false` unless [`TrackOptions::creak`] is on.
+    pub creak: Vec<bool>,
     /// Seconds between frames.
     pub hop_s: f64,
 }
@@ -262,6 +270,7 @@ pub fn track_pitch(
         return Ok(ContinuousPitch {
             f0: vec![None; frames],
             strength: vec![0.0; frames],
+            creak: vec![false; frames],
             hop_s: opts.hop_s,
         });
     }
@@ -337,9 +346,28 @@ pub fn track_pitch(
         };
         f0.push(Some(rate / ((lo - 1 + k) as f64 + shift)));
     }
+    let mut creak = vec![false; frames];
+    if opts.creak {
+        let hop = opts.hop_s * rate;
+        let known: Vec<bool> = f0.iter().map(Option::is_some).collect();
+        let voiced = |i: usize| known.get((i as f64 / hop) as usize).is_some_and(|v| *v);
+        let gaps = crate::creak::find(&clean, rate, voiced);
+        for (k, g) in gaps.iter().enumerate() {
+            // The last pulse of a stretch rings on for half its gap.
+            let last = gaps.get(k + 1).is_none_or(|n| n.from != g.to);
+            let end = g.to + if last { (g.to - g.from) / 2 } else { 0 };
+            for t in (g.from as f64 / hop) as usize..=(end as f64 / hop) as usize {
+                if t < frames && !known[t] {
+                    f0[t] = Some(rate / (g.to - g.from) as f64);
+                    creak[t] = true;
+                }
+            }
+        }
+    }
     Ok(ContinuousPitch {
         f0,
         strength,
+        creak,
         hop_s: opts.hop_s,
     })
 }
