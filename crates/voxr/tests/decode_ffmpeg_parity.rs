@@ -7,12 +7,17 @@
 //!   4- and 6-channel WAVs that name no layout
 //!
 //! Each clip decodes to the same length as `ffmpeg -ac 1 -f f32le` gives.
+//! AAC in MP4 and MOV is the exception: ffmpeg plays the encoder's padding in
+//! the last packet, past the length the file's edit list gives. There the
+//! decode must have the length of the source, and match ffmpeg up to it.
 //! Its mono mix and each of its channels stay above a per-codec SNR floor
 //! against ffmpeg's.
 //!
 //! The source is a speech-like signal: tones under an envelope, a pause,
 //! and a noise floor. ffmpeg is `$FFMPEG`, else `ffmpeg` on `PATH`. The
 //! test skips with a notice when it does not run, or lacks an encoder.
+
+mod common;
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -21,12 +26,21 @@ use voxr::{decode_audio_like_ffmpeg, encode_wav_pcm16, to_mono_like_ffmpeg};
 
 const RATE: u32 = 48_000;
 
+/// Frames in every source clip: 2.5 s.
+const FRAMES: usize = RATE as usize * 5 / 2;
+
+/// Frames in one AAC packet.
+const AAC_PACKET: usize = 1024;
+
+/// Clips an ffmpeg before 8 decodes otherwise than later ones do.
+const NEED_CURRENT_FFMPEG: [&str; 2] = ["aac.mkv", "quad.flac"];
+
 /// 2.5 s of a speech-like signal: two voiced runs with a pause, and noise.
 /// The second channel is the first at a lower level. Each further channel
 /// speaks higher and quieter, so a channel mixed at the wrong weight or
 /// read from the wrong place shows.
 fn source(channels: usize) -> Vec<f32> {
-    let n = (RATE as usize) * 5 / 2;
+    let n = FRAMES;
     let mut seed = 0x2545_f491u32;
     let mut out = Vec::with_capacity(n * channels);
     for i in 0..n {
@@ -400,7 +414,18 @@ fn every_container_decodes_as_ffmpeg_decodes_it() {
             eprintln!("skipping {}: this ffmpeg cannot encode it", clip.name);
             continue;
         };
-        let want = ffmpeg_mono(&file);
+        if NEED_CURRENT_FFMPEG.contains(&clip.name)
+            && common::ffmpeg_too_old(voxr::ffmpeg_program(), clip.name)
+        {
+            continue;
+        }
+        let mut want = ffmpeg_mono(&file);
+        let in_mp4 = [".m4a", ".mp4", ".mov"]
+            .iter()
+            .any(|e| clip.name.ends_with(e));
+        if in_mp4 && clip.name.starts_with("aac") && want.len() < FRAMES + AAC_PACKET {
+            want.truncate(FRAMES);
+        }
         let bytes = std::fs::read(&file).unwrap_or_else(|e| panic!("{e}"));
         let ext = clip.name.rsplit('.').next();
         let decoded = match decode_audio_like_ffmpeg(&bytes, ext) {
