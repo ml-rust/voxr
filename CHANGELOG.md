@@ -19,6 +19,7 @@ Each release must have a non-empty section here before it can be tagged — `.gi
 - `decode_audio`, `decode_audio_mono_at` and `decode_audio_file_mono_at` return an error for a WAV file that is cut short. They decoded the part that was there as if it were the whole file. `decode_audio_like_ffmpeg` still plays such a file to its end, as ffmpeg does.
 - `decode_wav` reads a WAV file that has leftover bytes after the end its header declares. It refused such files.
 - Decoding an Ogg file that joins several streams end to end returns all of them. It returned the first one as if it were the whole file.
+- The playback pump no longer drops the rest of a chunk when the sound device takes only part of it.
 
 ## [0.14.0] - 2026-12-20
 
