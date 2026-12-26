@@ -115,6 +115,12 @@ pub struct Band {
     pub breath_db: Option<f64>,
     /// Size of [`Property::Distortion`], dB.
     pub distortion_db: Option<f64>,
+    /// How far the level strays from the reference at a time, dB: the root mean
+    /// square over 55 ms stretches. Too much in one place does not make up for
+    /// too little in another, as it does in `level_db`.
+    pub level_error_db: Option<f64>,
+    /// The same for `breath_db`.
+    pub breath_error_db: Option<f64>,
 }
 
 /// Result of [`compare`].

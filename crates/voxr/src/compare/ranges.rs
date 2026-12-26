@@ -14,8 +14,9 @@ const NARROW: usize = 40;
 /// Shorter ones would see where each voice pulse lies, which is
 /// [`PulseTiming`](super::Property::PulseTiming).
 const WINDOWS: [f64; 3] = [0.012, 0.025, 0.05];
-/// Breath is judged over this many frames either side: 55 ms in all.
-const BREATH_REACH: usize = 5;
+/// Breath, and the errors of [`Band`], are judged over this many frames either
+/// side: 55 ms in all.
+const REACH: usize = 5;
 
 /// One frame: the difference in the range that differs most, and that range.
 pub(super) type Found = Option<(f64, usize)>;
@@ -85,6 +86,8 @@ pub(super) fn measure(a: &[f32], b: &[f32], given: &Given) -> Result<Ranges> {
         breath.push(breath_in(a, b, (from, to), given)?);
     }
     let (level, distortion) = distortion_in(a, b, &edges, given)?;
+    let calm = |x: &PerRange| -> PerRange { x.iter().map(|x| smooth(x, REACH)).collect() };
+    let (smoothed, steady) = (calm(&breath), calm(&level));
     let average = edges
         .iter()
         .enumerate()
@@ -94,9 +97,10 @@ pub(super) fn measure(a: &[f32], b: &[f32], given: &Given) -> Result<Ranges> {
             level_db: mean(&level[r], given.weight),
             breath_db: mean(&breath[r], given.weight),
             distortion_db: mean(&distortion[r], given.weight),
+            level_error_db: size(&steady[r], given.weight),
+            breath_error_db: size(&smoothed[r], given.weight),
         })
         .collect();
-    let smoothed: Vec<Vec<Option<f64>>> = breath.iter().map(|x| smooth(x, BREATH_REACH)).collect();
     Ok(Ranges {
         edges,
         breath: (0..given.frames).map(|t| worst(&smoothed, t)).collect(),
@@ -109,6 +113,12 @@ fn mean(x: &[Option<f64>], weight: &[f64]) -> Option<f64> {
     let known = x.iter().zip(weight).filter_map(|(v, w)| Some(((*v)?, w)));
     let (sum, n) = known.fold((0.0, 0.0), |(s, n), (v, w)| (s + v * w, n + w));
     (n > 0.0).then(|| sum / n)
+}
+
+/// Root mean square of the known values.
+fn size(x: &[Option<f64>], weight: &[f64]) -> Option<f64> {
+    let square: Vec<Option<f64>> = x.iter().map(|v| v.map(|v| v * v)).collect();
+    mean(&square, weight).map(f64::sqrt)
 }
 
 /// Extra breath in one range per frame, dB.

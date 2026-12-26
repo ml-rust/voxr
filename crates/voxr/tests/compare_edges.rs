@@ -371,3 +371,31 @@ fn a_whistle_is_named_with_its_frequency() {
         );
     }
 }
+
+#[test]
+fn errors_that_cancel_still_show() {
+    let x = breathy(1.0, 1.0, 3);
+    let (low, high) = split(&x, 0.3);
+    // Louder above 1.5 kHz in the first half, quieter in the second.
+    let turn = x.len() / 2;
+    let y: Vec<f32> = (0..x.len())
+        .map(|i| low[i] + high[i] * if i < turn { 1.41 } else { 0.71 })
+        .collect();
+    let c = run(&x, &y);
+    let band = c
+        .bands
+        .iter()
+        .find(|b| b.from_hz == 2000.0)
+        .expect("a range");
+    assert!(band.level_db.expect("heard").abs() < 0.7, "{band:?}");
+    assert!(
+        (band.level_error_db.expect("heard") - 3.0).abs() < 0.7,
+        "{band:?}"
+    );
+    let same = run(&x, &x);
+    assert!(
+        same.bands.iter().all(|b| b.level_error_db == Some(0.0)),
+        "{:?}",
+        same.bands
+    );
+}
