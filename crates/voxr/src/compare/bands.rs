@@ -7,7 +7,8 @@ use numr::tensor::Tensor;
 
 use crate::error::Result;
 
-/// Bands of the mel spectrum, 100 Hz to 7.2 kHz.
+/// Bands of the mel spectrum, 100 Hz to 11 kHz, or to 90% of what the sample
+/// rate holds.
 pub(super) const MEL: usize = 24;
 /// Upper edges, Hz, of the bands whose fine envelope is followed.
 /// The last holds everything above speech's strongest treble, where a click
@@ -59,10 +60,27 @@ fn power(c: &Complex64) -> f64 {
     f64::from(c.re).powi(2) + f64::from(c.im).powi(2)
 }
 
+fn hz_mel(hz: f64) -> f64 {
+    1127.0 * (1.0 + hz / 700.0).ln()
+}
+
+/// Lowest and highest edge of the mel bands, in mel.
+fn mel_range(rate: f64) -> (f64, f64) {
+    (hz_mel(100.0), hz_mel((0.45 * rate).min(11_000.0)))
+}
+
+/// Centre of each mel band, Hz.
+pub(super) fn mel_centres(rate: f64) -> [f64; MEL] {
+    let (lo, hi) = mel_range(rate);
+    std::array::from_fn(|i| {
+        let mel = lo + (hi - lo) * (i + 1) as f64 / (MEL + 1) as f64;
+        700.0 * ((mel / 1127.0).exp() - 1.0)
+    })
+}
+
 /// Energy per mel band and 5 ms frame, over 25 ms.
 pub(super) fn mel(x: &[f32], rate: f64, frames: usize) -> Result<Vec<[f64; MEL]>> {
-    let hz_mel = |f: f64| 1127.0 * (1.0 + f / 700.0).ln();
-    let (lo, hi) = (hz_mel(100.0), hz_mel(7200.0));
+    let (lo, hi) = mel_range(rate);
     let centres = centres(frames, super::HOP_S, rate);
     let len = (0.025 * rate) as usize;
     let n = len.next_power_of_two();
@@ -144,7 +162,7 @@ pub(super) fn band_pass(x: &[f32], rate: f64, lo: f64, hi: f64) -> Result<Vec<f3
 }
 
 /// Both signals without the delay between them, cut to one length, and that
-/// delay in samples.
+/// delay in samples. Last come the whole frames cut off the start of `a`.
 ///
 /// The same waveform is matched to the sample. A rebuilt voice, whose pulses
 /// lie elsewhere in their periods, is matched by its loudness alone.
@@ -153,7 +171,7 @@ pub(super) fn line_up(
     b: &[f32],
     rate: f64,
     max_s: f64,
-) -> Result<(Vec<f32>, Vec<f32>, isize)> {
+) -> Result<(Vec<f32>, Vec<f32>, isize, usize)> {
     let reach = (max_s * FINE) as isize;
     let (p, q) = (fine(a, rate)?, fine(b, rate)?);
     let sharp = agreement(&rises(&p, 0), &rises(&q, 0), reach);
@@ -199,13 +217,14 @@ pub(super) fn line_up(
         let d = slow.iter().find(|s| s.1 >= 0.98 * best).map_or(0, |s| s.0);
         (d as f64 * rate / FINE).round() as isize
     };
-    let (a, b) = if shift >= 0 {
-        (a, &b[(shift as usize).min(b.len())..])
-    } else {
-        (&a[shift.unsigned_abs().min(a.len())..], b)
-    };
+    // Cut `a` by whole frames, so that the rest keeps its place in time.
+    let hop = super::HOP_S * rate;
+    let skipped = ((-shift).max(0) as f64 / hop).ceil() as usize;
+    let from = (skipped as f64 * hop).round() as isize;
+    let a = &a[(from as usize).min(a.len())..];
+    let b = &b[((from + shift).max(0) as usize).min(b.len())..];
     let n = a.len().min(b.len());
-    Ok((a[..n].to_vec(), b[..n].to_vec(), shift))
+    Ok((a[..n].to_vec(), b[..n].to_vec(), shift, skipped))
 }
 
 /// Correlation above which two files hold the same waveform.

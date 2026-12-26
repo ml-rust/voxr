@@ -74,6 +74,10 @@ pub struct Track {
     /// Test minus reference per frame, in the unit of the property. Frame `t`
     /// is centred at `(t + 0.5) * HOP_S` in the reference.
     pub difference: Vec<f32>,
+    /// Whether the property could be measured in the frame. Where it is
+    /// `false`, `difference` is 0 because nothing is known, not because the
+    /// signals agree: pitch where one has no clear voice, for example.
+    pub measured: Vec<bool>,
 }
 
 /// Result of [`compare`].
@@ -89,7 +93,8 @@ pub struct Comparison {
     /// How much later the test signal runs, seconds. Taken out before
     /// comparing.
     pub delay_s: f64,
-    /// Constant gain of the test signal, dB. Taken out before comparing.
+    /// Constant gain of the test signal, dB. Taken out before comparing. 0
+    /// where the two are never heard at the same time.
     pub gain_db: f64,
 }
 
@@ -122,7 +127,8 @@ impl Default for CompareOptions {
 ///
 /// # Errors
 /// [`Error::InvalidArgument`] when `sample_rate` is below 16 kHz, a signal is
-/// shorter than 0.1 s, a sample is not finite, or an option is negative.
+/// shorter than 0.1 s, a sample is not finite, an option is negative, or
+/// `silence_db` is 0.
 pub fn compare(
     reference: &[f32],
     test: &[f32],
@@ -157,9 +163,23 @@ pub fn compare(
     {
         return bad("options", format!("values must be 0 or more: {o:?}"));
     }
+    if o.silence_db == 0.0 {
+        return bad("options.silence_db", "0 leaves nothing to compare".into());
+    }
     let rate = f64::from(sample_rate);
-    let (a, b, delay) = bands::line_up(reference, test, rate, o.max_delay_s)?;
-    let (tracks, weight, gain_db) = tracks::measure(&a, &b, sample_rate, o.silence_db)?;
+    let (a, b, delay, skipped) = bands::line_up(reference, test, rate, o.max_delay_s)?;
+    let (mut tracks, mut weight, gain_db) = tracks::measure(&a, &b, sample_rate, o.silence_db)?;
+    // The test signal starts later in the performance: nothing is known about
+    // the frames before.
+    weight.splice(0..0, std::iter::repeat_n(0.0, skipped));
+    for track in &mut tracks {
+        track
+            .difference
+            .splice(0..0, std::iter::repeat_n(0.0, skipped));
+        track
+            .measured
+            .splice(0..0, std::iter::repeat_n(false, skipped));
+    }
     let spots = spots::find(&tracks, &weight, o.tolerance);
     let moments = spots::moments(&tracks, &weight, o.tolerance);
     Ok(Comparison {

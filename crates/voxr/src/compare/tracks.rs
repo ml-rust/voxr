@@ -59,7 +59,12 @@ pub(super) fn measure(
     let (p, q) = (look(a, sample_rate)?, look(b, sample_rate)?);
     let frames = p.level.len().min(q.level.len());
     let top = |l: &[f64]| l.iter().copied().fold(f64::NEG_INFINITY, f64::max);
-    let (floor_a, floor_b) = (top(&p.level) - silence_db, top(&q.level) - silence_db);
+    let (top_a, top_b) = (top(&p.level), top(&q.level));
+    // A signal without any sound has no loudest moment to measure from.
+    let (floor_a, floor_b) = (
+        (top_a - silence_db).max(NO_SOUND_DB),
+        (top_b - silence_db).max(NO_SOUND_DB),
+    );
     let on = |t: usize| p.level[t] > floor_a || q.level[t] > floor_b;
     let both = |t: usize| p.level[t] > floor_a && q.level[t] > floor_b;
     let gain = median(
@@ -70,8 +75,15 @@ pub(super) fn measure(
 
     // Quiet moments are lifted to what the ear can still hear next to the
     // sound around them, so a faint tail is no difference.
-    let covered = covered(&p.level[..frames], top(&p.level) - 35.0);
-    let loudness = |t: usize| (q.level[t] - gain).max(covered[t]) - p.level[t].max(covered[t]);
+    // Only sound that is there in both can cover: what is lost in the test
+    // signal covers nothing.
+    let level_b: Vec<f64> = q.level[..frames].iter().map(|l| l - gain).collect();
+    let hidden_a = covered(&p.level[..frames], top_a - 35.0);
+    let hidden_b = covered(&level_b, top_a - 35.0);
+    let loudness = |t: usize| {
+        let hidden = hidden_a[t].min(hidden_b[t]);
+        level_b[t].max(hidden) - p.level[t].max(hidden)
+    };
     let shape = |l: &Look, t: usize| -> [f64; MEL] {
         // 40 dB under the frame is out of hearing next to the rest of it.
         let v = l.mel[t].map(|e| db(e).max(l.level[t] - 40.0));
@@ -95,12 +107,17 @@ pub(super) fn measure(
         })
         .collect();
     let timbre = |t: usize| (shapes[t].iter().map(|d| d * d).sum::<f64>() / MEL as f64).sqrt();
+    // The treble of the voice, not what lies above it: that is mostly breath.
+    let centres = bands::mel_centres(rate);
     let brightness = |t: usize| {
-        let mean = |r: std::ops::Range<usize>| {
-            let n = r.len() as f64;
-            shapes[t][r].iter().sum::<f64>() / n
+        let mean = |r: std::ops::Range<f64>| {
+            let near = centres.iter().zip(&shapes[t]);
+            let (sum, n) = near
+                .filter(|(hz, _)| r.contains(*hz))
+                .fold((0.0, 0.0), |(sum, n), (_, d)| (sum + d, n + 1.0));
+            sum / f64::max(n, 1.0)
         };
-        mean(MEL * 2 / 3..MEL) - mean(0..MEL / 3)
+        mean(3000.0..7200.0) - mean(100.0..1000.0)
     };
 
     let voiced = |l: &Look, t: usize| f64::from(l.pitch.f0[t].is_some());
@@ -126,70 +143,101 @@ pub(super) fn measure(
                 && p.pitch.strength[t].min(q.pitch.strength[t]) > 0.8 =>
         {
             let d = 12.0 * (y / x).log2();
-            // Both fit the test signal: the tracker chose another multiple.
+            // The tracker may have chosen another multiple in one of them.
             let same = d.abs() > 5.0
-                && repeats(&q.clean[0], centre(t), rate / x)
-                    > repeats(&q.clean[0], centre(t), rate / y) - 0.15;
-            if same { 0.0 } else { d }
+                && (slipped(&q.clean[0], centre(t), rate / y, rate / x)
+                    || slipped(&p.clean[0], centre(t), rate / x, rate / y));
+            (!same).then_some(d)
         }
-        _ => 0.0,
+        _ => None,
     };
     let clarity = |t: usize| {
-        let Some(hz) = p.pitch.f0[t].filter(|_| both(t)) else {
-            return 0.0;
-        };
+        let hz = p.pitch.f0[t].filter(|_| both(t))?;
         let c = centre(t);
-        (0..2)
-            .map(|b| repeats(&q.clean[b], c, rate / hz) - repeats(&p.clean[b], c, rate / hz))
-            .sum::<f64>()
-            / 2.0
+        let half = (0.015 * rate) as isize;
+        let energy = |l: &Look| [0, 1].map(|b| energy(&l.clean[b], c, half));
+        let (x, y) = (energy(&p), energy(&q));
+        // A band 50 dB under the other holds rounding noise, not voice.
+        let heard = |b: usize| x[b] > 1e-5 * x[1 - b] || y[b] > 1e-5 * y[1 - b];
+        let d = [0, 1].map(|b| {
+            if heard(b) {
+                repeats(&q.clean[b], c, rate / hz) - repeats(&p.clean[b], c, rate / hz)
+            } else {
+                0.0
+            }
+        });
+        Some((d[0] + d[1]) / 2.0)
     };
     let timing = |t: usize| {
-        let Some(hz) = p.pitch.f0[t].filter(|_| both(t)) else {
-            return 0.0;
-        };
+        let hz = p.pitch.f0[t].filter(|_| both(t))?;
         let c = ((t as f64 + 0.5) * HOP_S * FINE) as isize;
-        1.0 - together(&p.fine, &q.fine, c, (0.5 * FINE / hz).ceil() as isize)
+        let slip = (0.5 * FINE / hz).ceil() as isize;
+        Some(1.0 - together(&p.fine, &q.fine, c, slip))
     };
+    let (quiet_a, quiet_b) = (quietest(&p.fine), quietest(&q.fine));
     let clicks = |t: usize| {
         let per = (HOP_S * FINE) as usize;
         (t * per..(t + 1) * per)
             .map(|i| {
                 // The reference may have its peak a step or two away.
                 let there = (i.saturating_sub(3)..i + 4)
-                    .map(|j| stands_out(&p.fine, j))
+                    .map(|j| stands_out(&p.fine, j, quiet_a))
                     .fold(0.0, f64::max);
-                (stands_out(&q.fine, i) - there).max(0.0)
+                (stands_out(&q.fine, i, quiet_b) - there).max(0.0)
             })
             .fold(0.0, f64::max)
     };
 
     let track = |property| {
-        let f: &dyn Fn(usize) -> f64 = match property {
-            Property::Loudness => &loudness,
-            Property::Voicing => &voicing,
-            Property::Pitch => &pitch,
-            Property::Timbre => &timbre,
-            Property::Brightness => &brightness,
-            Property::Clarity => &clarity,
-            Property::PulseTiming => &timing,
-            Property::Clicks => &clicks,
-        };
+        let found: Vec<Option<f64>> = (0..frames)
+            .map(|t| {
+                if !on(t) {
+                    return None;
+                }
+                match property {
+                    Property::Loudness => Some(loudness(t)),
+                    Property::Voicing => both(t).then(|| voicing(t)),
+                    Property::Pitch => pitch(t),
+                    Property::Timbre => both(t).then(|| timbre(t)),
+                    Property::Brightness => both(t).then(|| brightness(t)),
+                    Property::Clarity => clarity(t),
+                    Property::PulseTiming => timing(t),
+                    Property::Clicks => Some(clicks(t)),
+                }
+            })
+            .collect();
         Track {
             property,
-            difference: (0..frames)
-                .map(|t| if on(t) { f(t) as f32 } else { 0.0 })
-                .collect(),
+            difference: found.iter().map(|d| d.unwrap_or(0.0) as f32).collect(),
+            measured: found.iter().map(Option::is_some).collect(),
         }
     };
     let tracks = Property::ALL.into_iter().map(track).collect();
     // Loud moments are heard best: full weight down to 10 dB under the
     // loudest, none at the silence floor.
     let weight = |t: usize| {
-        let under = (top(&p.level) - p.level[t]).min(top(&q.level) - q.level[t]);
+        let under = (top_a - p.level[t]).min(top_b - q.level[t]);
         ((silence_db - under) / (silence_db - 10.0).max(1.0)).clamp(0.0, 1.0)
     };
     Ok((tracks, (0..frames).map(weight).collect(), gain))
+}
+
+/// Level of a frame that holds nothing but the last bits of a 24-bit file.
+const NO_SOUND_DB: f64 = -100.0;
+
+/// Whether the pitch search took `chosen` for a voice whose period is `other`.
+///
+/// Every multiple of a period fits as well as the period, so a shorter `other`
+/// is the true one if it fits at all, and a longer one only if it fits better.
+fn slipped(x: &[f32], c: isize, chosen: f64, other: f64) -> bool {
+    let margin = if other < chosen { -0.15 } else { 0.02 };
+    repeats(x, c, other) > repeats(x, c, chosen) + margin
+}
+
+fn energy(x: &[f32], c: isize, half: isize) -> f64 {
+    let from = usize::try_from(c - half).unwrap_or(0).min(x.len());
+    let to = usize::try_from(c + half).unwrap_or(0).min(x.len());
+    x[from..to].iter().map(|v| f64::from(*v).powi(2)).sum()
 }
 
 fn median(x: impl Iterator<Item = f64>) -> f64 {
@@ -272,7 +320,9 @@ fn together<const B: usize>(a: &[[f64; B]], b: &[[f64; B]], c: isize, slip: isiz
 fn correlation(x: &[f64], y: &[f64]) -> f64 {
     let n = x.len() as f64;
     let (mx, my) = (x.iter().sum::<f64>() / n, y.iter().sum::<f64>() / n);
-    let (mut dot, mut u, mut v) = (0.0, 1e-12, 1e-12);
+    // Ripple under 1% of the level is a steady sound: two of them agree.
+    let (fx, fy) = (0.01 * mx + 1e-9, 0.01 * my + 1e-9);
+    let (mut dot, mut u, mut v) = (n * fx * fy, n * fx * fx, n * fy * fy);
     for (x, y) in x.iter().zip(y) {
         dot += (x - mx) * (y - my);
         u += (x - mx).powi(2);
@@ -282,12 +332,18 @@ fn correlation(x: &[f64], y: &[f64]) -> f64 {
 }
 
 /// How far step `i` rises over the loudest of what lies 4 to 12 ms either
-/// side of it, dB, in the highest band, where a click shows most.
-fn stands_out<const B: usize>(x: &[[f64; B]], i: usize) -> f64 {
+/// side of it, dB, in the highest band, where a click shows most. Energy under
+/// `quiet` counts as silence.
+fn stands_out<const B: usize>(x: &[[f64; B]], i: usize, quiet: f64) -> f64 {
     let e = |i: usize| x.get(i).map_or(0.0, |v| v[B - 1] * v[B - 1]);
     let around = (4..=12)
         .flat_map(|d| [i.checked_sub(d).map_or(0.0, e), e(i + d)])
         .fold(0.0, f64::max);
-    // 60 dB under the loudest treble of a normal recording is silence.
-    (10.0 * ((e(i) + 1e-4) / (around + 1e-4)).log10()).max(0.0)
+    (10.0 * ((e(i) + quiet) / (around + quiet)).log10()).max(0.0)
+}
+
+/// Energy 70 dB under the loudest millisecond, all bands together.
+fn quietest<const B: usize>(x: &[[f64; B]]) -> f64 {
+    let loudest = x.iter().map(|v| v.iter().map(|e| e * e).sum::<f64>());
+    1e-7 * loudest.fold(0.0, f64::max) + 1e-9
 }
