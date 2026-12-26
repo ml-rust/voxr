@@ -1,6 +1,7 @@
 //! The difference between two lined-up signals, property by property.
 
 use super::bands::{self, EDGES, FINE, MEL, energy, repeats};
+use super::notes;
 use super::ranges::{self, Found, Given};
 use super::{Band, HOP_S, Property, Track};
 use crate::error::Result;
@@ -221,7 +222,7 @@ pub(super) fn measure(a: &[f32], b: &[f32], sample_rate: u32, silence_db: f64) -
     let hz: Vec<Option<f64>> = (0..frames)
         .map(|t| p.pitch.f0[t].filter(|_| heard(t)))
         .collect();
-    let found = ranges::measure(
+    let mut found = ranges::measure(
         a,
         b,
         &Given {
@@ -233,6 +234,31 @@ pub(super) fn measure(a: &[f32], b: &[f32], sample_rate: u32, silence_db: f64) -
             weight: &weight,
         },
     )?;
+
+    // Clear in both and on the same note, or notes are compared with gaps.
+    let clear: Vec<Option<(f64, f64)>> = (0..frames)
+        .map(|t| {
+            let (x, y) = (p.pitch.f0[t]?, q.pitch.f0[t]?);
+            let sure = p.pitch.strength[t].min(q.pitch.strength[t]) > 0.9;
+            let creak = p.pitch.creak[t] || q.pitch.creak[t];
+            (sure && !creak && heard(t) && (y / x).ln().abs() < 0.03).then_some((x, y))
+        })
+        .collect();
+    let sung = notes::measure(
+        a,
+        b,
+        &notes::Given {
+            rate,
+            frames,
+            gain_db: gain,
+            hz: &clear,
+            edges: &found.edges,
+            weight: &weight,
+        },
+    );
+    for (band, error) in found.average.iter_mut().zip(&sung.average) {
+        band.notes_error_db = *error;
+    }
 
     let range_hz = |x: &[Found]| -> Vec<Option<(f64, f64)>> {
         x.iter().map(|v| v.map(|v| found.edges[v.1])).collect()
@@ -254,6 +280,7 @@ pub(super) fn measure(a: &[f32], b: &[f32], sample_rate: u32, silence_db: f64) -
                     Property::Clicks => Some(clicks(t)),
                     Property::Breath => found.breath[t].map(|v| v.0),
                     Property::Distortion => found.distortion[t].map(|v| v.0),
+                    Property::Notes => sung.found[t].map(|v| v.0),
                 }
             })
             .collect();
@@ -264,6 +291,7 @@ pub(super) fn measure(a: &[f32], b: &[f32], sample_rate: u32, silence_db: f64) -
             range_hz: match property {
                 Property::Breath => range_hz(&found.breath),
                 Property::Distortion => range_hz(&found.distortion),
+                Property::Notes => range_hz(&sung.found),
                 _ => Vec::new(),
             },
         }

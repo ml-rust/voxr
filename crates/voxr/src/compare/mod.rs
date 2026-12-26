@@ -15,6 +15,7 @@
 //! follows them is a different, short search per frame.
 
 mod bands;
+mod notes;
 mod ranges;
 mod spots;
 mod tracks;
@@ -61,11 +62,16 @@ pub enum Property {
     /// sample rate does, and finds whistles, holes and ringing that a coarse
     /// shape hides. Never negative.
     Distortion,
+    /// How far the notes of a clear voice are off in loudness, dB: the root mean
+    /// square over all notes up to 5 kHz. Finds blurred vowels and weak words
+    /// that fade into each other, which [`Property::Timbre`] is too coarse for and
+    /// [`Property::Distortion`] takes for chance. Never negative.
+    Notes,
 }
 
 impl Property {
     /// Every property, in the order [`Comparison::tracks`] holds them.
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 11] = [
         Self::Loudness,
         Self::Voicing,
         Self::Pitch,
@@ -76,6 +82,7 @@ impl Property {
         Self::Clicks,
         Self::Breath,
         Self::Distortion,
+        Self::Notes,
     ];
 }
 
@@ -121,6 +128,8 @@ pub struct Band {
     pub level_error_db: Option<f64>,
     /// The same for `breath_db`.
     pub breath_error_db: Option<f64>,
+    /// Size of [`Property::Notes`], dB: the root mean square over clear voice.
+    pub notes_error_db: Option<f64>,
 }
 
 /// Result of [`compare`].
