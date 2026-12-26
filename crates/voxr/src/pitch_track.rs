@@ -296,6 +296,14 @@ pub fn track_pitch(
                     (l as f64 + d, b - 0.25 * (a - c) * d)
                 })
                 .collect();
+            // A true period repeats at least as well as any whole fraction of it.
+            let all = peaks.clone();
+            peaks.retain(|&(l, s)| {
+                !all.iter().any(|&(h, better)| {
+                    let times = (l / h).round();
+                    better > s && times >= 2.0 && (times * h / l - 1.0).abs() < 0.04
+                })
+            });
             peaks.sort_by(|a, b| b.1.total_cmp(&a.1));
             peaks.truncate(CANDIDATES);
             peaks

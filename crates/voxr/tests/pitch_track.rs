@@ -52,6 +52,22 @@ fn follows_steady_voices_without_octave_slips() {
 }
 
 #[test]
+fn a_short_high_syllable_is_not_halved() {
+    // A low speaker whose voice jumps up for one syllable and glides down in
+    // it, so that two periods apart it repeats less well than one.
+    let curve = |s: f64| {
+        if (0.50..0.56).contains(&s) {
+            300.0 * 2f64.powf(-(s - 0.50) * 5.0)
+        } else {
+            135.0
+        }
+    };
+    let x = voice(1.0, 0.01, curve);
+    assert!(hits(&x, 0.505, 0.555, curve) > 0.8);
+    assert!(hits(&x, 0.03, 0.49, curve) > 0.98);
+}
+
+#[test]
 fn follows_a_fast_glide() {
     // An octave and a half in a quarter of a second, a strong sentence accent.
     let curve = |s: f64| 130.0 * 2f64.powf(1.5 * (s / 0.25).min(1.0));
