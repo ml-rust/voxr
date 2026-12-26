@@ -85,6 +85,9 @@ pub(super) fn find(tracks: &[Track], weight: &[f64], scale: f64) -> Vec<Spot> {
 const MOMENT_S: f64 = 0.1;
 
 /// A place where the test signal goes wrong, over all properties together.
+///
+/// Unlike a [`Spot`] it needs no least length, so that several short
+/// differences in one place add up. One alone gets a low severity.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Moment {
     /// Centre in the reference, seconds.
@@ -146,8 +149,14 @@ pub(super) fn moments(tracks: &[Track], weight: &[f64], scale: f64) -> Vec<Momen
                 .filter(|p| shares[*p][t] > 0.25 * total[t])
                 .collect();
             properties.sort_by(|a, b| shares[*b][t].total_cmp(&shares[*a][t]));
+            // A single click fills the whole window evenly: its place is
+            // where the evidence lies, not where the window starts.
+            let window = t.saturating_sub(half)..(t + half + 1).min(total.len());
+            let at = |u: usize| excess.iter().map(|x| x[u] * x[u]).sum::<f64>().sqrt();
+            let all: f64 = window.clone().map(at).sum();
+            let centre = window.map(|u| at(u) * u as f64).sum::<f64>() / all.max(1e-12);
             out.push(Moment {
-                at_s: (t as f64 + 0.5) * HOP_S,
+                at_s: (centre + 0.5) * HOP_S,
                 severity: total[t],
                 properties: properties.into_iter().map(|p| tracks[p].property).collect(),
             });
