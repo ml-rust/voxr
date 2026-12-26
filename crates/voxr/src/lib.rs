@@ -8,7 +8,7 @@
 //! [`resample`](mod@resample)rs (general, ffmpeg-exact and SciPy-exact), the single-sound
 //! [`metrics`] and the [`sound_review`] built on them, the reference-take
 //! [`enhance`] chain, [`pitch`], [`quality`], two-signal [`spectral`]
-//! distance, the `atempo`-compatible tempo [`stretch`], ASR [`eval`]
+//! distance, the side-by-side [`compare`](mod@compare) of a copy with its recording, the `atempo`-compatible tempo [`stretch`], ASR [`eval`]
 //! metrics, the signal and summary halves of the [`tts_eval`] quality gate,
 //! and the [`Lang`] tag a voice carries. Feature gates add the
 //! compressed-audio [`decode`]rs, the [`clap`] audio-text scorer, the
@@ -22,6 +22,7 @@
 //! (<https://github.com/farhan-syah/motion-video-skill>). Docs here call it
 //! "the motion-video skill" or "the skill".
 
+pub mod compare;
 mod creak;
 pub mod enhance;
 pub mod error;
@@ -70,6 +71,7 @@ pub mod whisper;
 
 pub use error::{Error, Result};
 
+pub use compare::{CompareOptions, Comparison, compare};
 #[cfg(feature = "corpus")]
 pub use corpus::{
     CorpusOptions, MAX_UTTERANCE_SECS, PRETRAINED_TOKENIZER_NAMES, SpeechCorpusBuilder,
