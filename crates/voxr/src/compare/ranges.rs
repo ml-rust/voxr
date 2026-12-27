@@ -116,7 +116,7 @@ pub(super) fn measure(a: &[f32], b: &[f32], given: &Given) -> Result<Ranges> {
 fn mean(x: &[Option<f64>], weight: &[f64]) -> Option<f64> {
     let known = x.iter().zip(weight).filter_map(|(v, w)| Some(((*v)?, w)));
     let (sum, n) = known.fold((0.0, 0.0), |(s, n), (v, w)| (s + v * w, n + w));
-    (n > 0.0).then(|| sum / n)
+    (n > 0.0).then_some(sum / n)
 }
 
 /// Root mean square of the known values.
