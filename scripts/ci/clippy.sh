@@ -25,6 +25,7 @@ case "$crate" in
             "mux-opus"
             "decode"
             "realtime"
+            "audio-out"
             "spacy-tokenizer"
             "misaki"
             "kokoro"
@@ -34,7 +35,7 @@ case "$crate" in
             "clap"
             "neucodec"
             "corpus"
-            "decode,realtime,misaki,spacy-tokenizer,spacy-tagger,tts,kokoro,voxcpm,whisper,vits,vad,clap,neucodec,corpus,f16,codec,codec-voip,codec-g729,codec-amr-nb,codec-amr-wb,mux-opus"
+            "decode,realtime,audio-out,misaki,spacy-tokenizer,spacy-tagger,tts,kokoro,voxcpm,whisper,vits,vad,clap,neucodec,corpus,f16,codec,codec-voip,codec-g729,codec-amr-nb,codec-amr-wb,mux-opus"
         )
         ;;
     voxr-codec)

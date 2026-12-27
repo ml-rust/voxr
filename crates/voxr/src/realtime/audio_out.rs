@@ -338,10 +338,11 @@ impl AudioPlaybackPump {
             .name("voxr-audio-out".to_string())
             .spawn(move || {
                 let mut chunk = vec![0.0f32; chunk_samples];
-                let mut has_pending_chunk = false;
+                // Samples of `chunk` the sink has taken.
+                let mut taken = chunk.len();
                 let mut last_read = 0usize;
                 while !stop_flag.load(Ordering::Acquire) {
-                    if !has_pending_chunk {
+                    if taken == chunk.len() {
                         let read = consumer.pop_slice(&mut chunk);
                         last_read = read;
                         if read == 0 && !clock.is_playing() {
@@ -355,16 +356,16 @@ impl AudioPlaybackPump {
                                 underrun_counter.fetch_add(missing_frames, Ordering::Release);
                             }
                         }
-                        has_pending_chunk = true;
+                        taken = 0;
                     }
 
-                    match sink.write_interleaved_f32(&chunk) {
+                    match sink.write_interleaved_f32(&chunk[taken..]) {
                         Ok(frames) => {
                             let frames_u64 = frames as u64;
                             if frames_u64 > 0 {
                                 clock.advance(frames_u64);
                                 written_counter.fetch_add(frames_u64, Ordering::Release);
-                                has_pending_chunk = false;
+                                taken = (taken + frames * channels).min(chunk.len());
                             } else {
                                 thread::sleep(Duration::from_millis(1));
                             }
@@ -377,7 +378,7 @@ impl AudioPlaybackPump {
                         }
                     }
 
-                    if !has_pending_chunk
+                    if taken == chunk.len()
                         && last_read == 0
                         && sink.backend_kind() == AudioOutBackendKind::Memory
                     {
@@ -527,6 +528,60 @@ mod tests {
             recorded[input_samples.len()..256].iter().all(|&s| s == 0.0),
             "underrun tail must be silence"
         );
+    }
+
+    /// Takes at most `limit` frames a call, like a device with a small buffer.
+    struct SmallSink {
+        inner: MemoryAudioSink,
+        limit: usize,
+    }
+
+    impl AudioOutSink for SmallSink {
+        fn write_interleaved_f32(&mut self, samples: &[f32]) -> Result<usize> {
+            let take = samples.len().min(self.limit * usize::from(self.channels()));
+            self.inner.write_interleaved_f32(&samples[..take])
+        }
+
+        fn backend_kind(&self) -> AudioOutBackendKind {
+            self.inner.backend_kind()
+        }
+
+        fn sample_rate(&self) -> u32 {
+            self.inner.sample_rate()
+        }
+
+        fn channels(&self) -> u16 {
+            self.inner.channels()
+        }
+    }
+
+    #[test]
+    fn playback_pump_writes_the_rest_of_a_chunk_the_sink_took_in_part() {
+        let config = AudioOutConfig {
+            sample_rate: 48_000,
+            channels: 2,
+            buffer_frames: 64,
+        };
+        let input: Vec<f32> = (1..=256).map(|i| i as f32).collect();
+        let (mut tx, rx) = audio_ring(input.len()).expect("create ring");
+        assert_eq!(tx.push_slice(&input), input.len());
+        let clock = Arc::new(AudioHardwareClock::new(config.sample_rate).expect("create clock"));
+        let inner = MemoryAudioSink::new(config, 4096).expect("create memory sink");
+        let capture = inner.capture();
+
+        // A paused clock: the pump adds no silence after the last sample.
+        let sink = SmallSink { inner, limit: 48 };
+        let mut pump =
+            AudioPlaybackPump::start(config, rx, clock, Box::new(sink)).expect("start pump");
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while pump.written_frames() < 128 && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(1));
+        }
+        pump.stop();
+
+        assert!(pump.last_error().is_none());
+        assert_eq!(capture.samples(), input);
+        assert_eq!(pump.written_frames(), 128);
     }
 
     #[test]
