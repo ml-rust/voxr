@@ -21,7 +21,7 @@ bench = false
 [dependencies]
 # The sentence pattern uses lookahead; spaCy-style word splitting uses
 # lookbehind and lookahead too.
-regexr = { version = "0.6", default-features = false }
+regexr = { version = "0.7", default-features = false }
 # Number words are read after NFKD, and the speech check normalizes
 # recognized words the same way.
 unicode-normalization = "0.1"
@@ -46,10 +46,10 @@ sha1 = "0.11"
 voxr = { path = "../voxr", version = "=0.14.0", default-features = false, features = ["decode", "codec-g722", "codec-g729", "codec-amr-nb", "codec-amr-wb"] }
 # `WhisperTranscriber` and the Kokoro, VITS and VoxCPM2 adapters: the
 # runtime and client a checkpoint runs on.
-numr = { version = "1.0", optional = true }
+numr = { version = "2.0", optional = true }
 # The Kokoro, VITS and VoxCPM2 adapters name the model and client types in
 # the bounds of voxr's engines.
-boostr = { version = "0.15", optional = true, default-features = false }
+boostr = { version = "0.16", optional = true, default-features = false }
 
 [dev-dependencies]
 tempfile = "3"

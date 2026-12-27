@@ -12,6 +12,10 @@ Each release must have a non-empty section here before it can be tagged — `.gi
 - `track_pitch` can also find creaky voice, whose pulses are too slow or uneven for a normal pitch. Set `TrackOptions::creak` to turn it on.
 - `compare` shows where a copy of a recording goes wrong, and whether it is the loudness, pitch, tone, breath, distortion, pulse timing, a click or a blurred vowel. It names the frequencies of breath, distortion and vowel faults, and gives averages per frequency range for the whole file. Both files must keep the same timing.
 
+### Changed
+
+- `numr` 2.0, `boostr` 0.16 and `regexr` 0.7 are required.
+
 ### Fixed
 
 - `Cargo.lock` lists the workspace crates at their current versions, so `cargo build --locked` works from a checkout.
