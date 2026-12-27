@@ -2493,7 +2493,7 @@ dependencies = [
 
 [[package]]
 name = "voxr"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
  "biquad",
  "boostr",
@@ -2521,14 +2521,14 @@ dependencies = [
 
 [[package]]
 name = "voxr-codec"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
  "opus-rs",
 ]
 
 [[package]]
 name = "voxr-narrate"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
  "biquad",
  "boostr",
