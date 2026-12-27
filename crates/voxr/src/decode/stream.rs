@@ -49,6 +49,23 @@ pub(super) fn codecs() -> &'static CodecRegistry {
 /// low band at half its output rate, at most 24 kHz.
 pub(super) const SBR_CORE_MAX: u32 = 24_000;
 
+/// The most samples one packet can hold, all channels counted. The largest
+/// real packet, a FLAC block of 65535 frames in 8 channels, is an eighth of it.
+const MAX_PACKET_SAMPLES: u64 = 1 << 22;
+
+/// An error when `params` declares a packet no real file has. Decoders reserve
+/// a whole packet up front, so a damaged header would cost gigabytes.
+fn refuse_huge_packet(params: &AudioCodecParameters) -> Result<()> {
+    let frames = params.max_frames_per_packet.unwrap_or(0);
+    let channels = params.channels.as_ref().map_or(1, |c| c.count().max(1)) as u64;
+    if frames.saturating_mul(channels) > MAX_PACKET_SAMPLES {
+        return Err(bad(format!(
+            "the header declares packets of {frames} frames in {channels} channel(s), which no audio file has"
+        )));
+    }
+    Ok(())
+}
+
 /// A refusal of a well-formed file voxr does not decode, from symphonia's
 /// "unsupported" errors and voxr's own checks.
 fn unsupported(reason: String) -> Error {
@@ -154,6 +171,8 @@ fn decode_part(
         })?;
     let track_id = track.id;
     let (track_delay, track_padding) = (track.delay, track.padding);
+
+    refuse_huge_packet(&codec_params)?;
 
     // Gapless off: the decoder yields every frame, priming and padding
     // included, and the trims below cut them as ffmpeg does.

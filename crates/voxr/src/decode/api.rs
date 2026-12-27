@@ -143,6 +143,36 @@ mod tests {
         out
     }
 
+    /// A mono 16-bit CAF file of four samples.
+    fn caf(frames_per_packet: u32) -> Vec<u8> {
+        let mut out = b"caff\0\x01\0\0desc".to_vec();
+        out.extend_from_slice(&32u64.to_be_bytes());
+        out.extend_from_slice(&16_000f64.to_be_bytes());
+        out.extend_from_slice(b"lpcm");
+        // Flags: little-endian integers.
+        for word in [2, 2, frames_per_packet, 1, 16] {
+            out.extend_from_slice(&u32::to_be_bytes(word));
+        }
+        out.extend_from_slice(b"data");
+        out.extend_from_slice(&12u64.to_be_bytes());
+        // The edit count, then the samples.
+        out.extend_from_slice(&[0; 4]);
+        for sample in [0i16, 16_384, -16_384, -32_768] {
+            out.extend_from_slice(&sample.to_le_bytes());
+        }
+        out
+    }
+
+    #[test]
+    fn a_header_with_an_impossible_packet_size_is_refused() {
+        let good = decode_audio_like_ffmpeg(&caf(1), Some("caf")).expect("a whole file");
+        assert_eq!(good.samples, [0.0, 0.5, -0.5, -1.0]);
+        assert_eq!((good.sample_rate, good.channels), (16_000, 1));
+
+        let err = decode_audio(&caf(0x4000_0001), Some("caf")).expect_err("damaged");
+        assert!(err.to_string().contains("packets of 1073741825"), "{err}");
+    }
+
     #[test]
     fn agrees_with_native_wav_decoder() {
         let rate = 22_050u32;

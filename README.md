@@ -56,7 +56,7 @@ voxr is an audio and speech library for Rust: text-to-speech, speech-to-text, vo
 
 The work happens in Rust. voxr links no ffmpeg, no libav and no Python, and a library call starts no process.
 
-- Decode: WAV, FLAC, MP3, AAC-LC, ALAC, Opus and Vorbis decode in Rust. Trims and downmix match ffmpeg. See [Decode formats](#decode-formats).
+- Decode: WAV, AIFF, CAF, FLAC, MP3, MP2, AAC-LC, ALAC, Opus and Vorbis decode in Rust. Trims and downmix match ffmpeg. See [Decode formats](#decode-formats).
 - Resample and tempo stretch: voxr resamples and stretches tempo in Rust, and its results match ffmpeg's resampler and atempo filter.
 - Models: Kokoro, VITS, VoxCPM2, Whisper, CLAP and Silero VAD run on boostr, with no PyTorch.
 - G2P: the misaki and spaCy English tokenizer and tagger run in Rust, with their data embedded.
@@ -170,9 +170,10 @@ Every feature is off by default. A build with no features includes:
 
 | Codec | Containers | Limit |
 | --- | --- | --- |
-| WAV, FLAC, MP3 | Their own files | None |
+| WAV, FLAC, MP3, MP2 | Their own files | None |
+| PCM | AIFF, CAF | None |
 | AAC-LC | MP4, M4A, MOV | Multichannel AAC and HE-AAC are refused |
-| ALAC | MP4, M4A, MOV | None |
+| ALAC | MP4, M4A, MOV, CAF | None |
 | Opus | Ogg, WebM, MKV | Past two channels is refused |
 | Vorbis | Ogg, WebM, MKV | None |
 

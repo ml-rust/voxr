@@ -55,10 +55,13 @@ biquad = "0.6"
 symphonia = { version = "0.6", optional = true, default-features = false, features = [
   "flac",
   "mp3",
+  "mp2",
   "ogg",
   "vorbis",
   "pcm",
   "wav",
+  "aiff",
+  "caf",
   "isomp4",
   "aac",
   "alac",
