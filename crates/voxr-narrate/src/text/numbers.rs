@@ -72,6 +72,8 @@ fn scale_ms(w: &str) -> Option<MsScale> {
         "ratus" => MsScale::Times(100.0),
         "ribu" => MsScale::Times(1000.0),
         "juta" => MsScale::Times(1e6),
+        "bilion" | "miliar" => MsScale::Times(1e9),
+        "trilion" | "triliun" => MsScale::Times(1e12),
         _ => return None,
     })
 }
@@ -91,8 +93,16 @@ fn scale_en(w: &str) -> Option<f64> {
         "hundred" => 100.0,
         "thousand" => 1000.0,
         "million" => 1e6,
+        "billion" => 1e9,
+        "trillion" => 1e12,
         _ => return None,
     })
+}
+
+/// A word that multiplies the whole group before it: thousand and up.
+fn is_large_scale(w: &str) -> bool {
+    scale_en(w).is_some_and(|s| s >= 1000.0)
+        || matches!(scale_ms(w), Some(MsScale::Times(s)) if s >= 1000.0)
 }
 
 /// Lowercased, NFKD-normalized words: anything but letters, digits,
@@ -157,6 +167,11 @@ fn read_number(t: &[&str], i: usize) -> Option<Read> {
                     {
                         group += v;
                         k += 1;
+                    }
+                    // "lima puluh ribu" is 50 000 and "tiga puluh lima ribu" 35 000.
+                    if is_large_scale(at(k)) || (unit(at(k)).is_some() && is_large_scale(at(k + 1)))
+                    {
+                        continue;
                     }
                     break;
                 }
@@ -223,8 +238,8 @@ fn read_number(t: &[&str], i: usize) -> Option<Read> {
                 group += u;
                 k += 1;
             }
-            // "twenty-five hundred" is 2500.
-            if at(k) == "hundred" && group < 100.0 {
+            // "twenty-five hundred" is 2500, "forty-two thousand" 42 000.
+            if (at(k) == "hundred" && group < 100.0) || is_large_scale(at(k)) {
                 continue;
             }
             break;
@@ -236,8 +251,9 @@ fn read_number(t: &[&str], i: usize) -> Option<Read> {
             group += v;
             k += 1;
             read = true;
-            // "eleven hundred" is 1100, "nineteen hundred and five" 1905.
-            if at(k) == "hundred" && group < 100.0 {
+            // "eleven hundred" is 1100, "nineteen hundred and five" 1905, "fifteen
+            // thousand" 15 000.
+            if (at(k) == "hundred" && group < 100.0) || is_large_scale(at(k)) {
                 continue;
             }
             break;
@@ -399,11 +415,20 @@ mod tests {
         assert_eq!(spoken_numbers("one hundred and five")?, vec![105.0]);
         // Two numbers from 10 to 99 in a row read as a year.
         assert_eq!(spoken_numbers("twenty-one, forty two")?, vec![2142.0]);
-        // A tens word closes the number, so "thousand" after it starts none.
         assert_eq!(
             spoken_numbers("three hundred forty-two thousand six hundred")?,
-            vec![342.0, 600.0]
+            vec![342600.0]
         );
+        for (text, value) in [
+            ("fifty thousand", 5e4),
+            ("fifteen thousand", 15e3),
+            ("forty-two thousand and seven", 42007.0),
+            ("one hundred and fifty thousand", 15e4),
+            ("twenty million five hundred thousand", 20.5e6),
+            ("two billion", 2e9),
+        ] {
+            assert_eq!(spoken_numbers(text)?, vec![value], "{text}");
+        }
         assert_eq!(spoken_numbers("twenty-five hundred")?, vec![2500.0]);
         assert_eq!(spoken_numbers("nineteen hundred and five")?, vec![1905.0]);
         Ok(())
@@ -418,6 +443,18 @@ mod tests {
             vec![1985.0]
         );
         assert_eq!(spoken_numbers("delapan")?, vec![8.0]);
+        for (text, value) in [
+            ("lima puluh ribu", 5e4),
+            ("tiga puluh lima ribu", 35e3),
+            ("lapan belas ribu", 18e3),
+            ("seratus lima puluh ribu", 15e4),
+            ("dua puluh lima ribu tiga ratus empat puluh", 25340.0),
+            ("sepuluh ribu", 1e4),
+            ("sebelas juta", 11e6),
+            ("dua bilion", 2e9),
+        ] {
+            assert_eq!(spoken_numbers(text)?, vec![value], "{text}");
+        }
         Ok(())
     }
 

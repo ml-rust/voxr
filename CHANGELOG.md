@@ -19,6 +19,7 @@ Each release must have a non-empty section here before it can be tagged — `.gi
 
 ### Fixed
 
+- The speech check of `voxr-narrate` reads "fifty thousand" and "lima puluh ribu" as 50,000, where it read 50, and knows billions and trillions.
 - `Cargo.lock` lists the workspace crates at their current versions, so `cargo build --locked` works from a checkout.
 - Example run commands name features that exist. They named a removed `audio` feature, which cargo refuses.
 - `decode_audio`, `decode_audio_mono_at` and `decode_audio_file_mono_at` return an error for a WAV file that is cut short. They decoded the part that was there as if it were the whole file. `decode_audio_like_ffmpeg` still plays such a file to its end, as ffmpeg does.
