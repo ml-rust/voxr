@@ -28,9 +28,9 @@ name = "voxr"
 bench = false
 
 [dependencies]
-boostr = { version = "0.16", default-features = false, features = ["cpu", "audio"] }
+boostr = { version = "0.16.1", default-features = false, features = ["cpu", "audio"] }
 # The denoiser runs its STFT through numr's CPU client.
-numr = "2.0"
+numr = "2.1"
 thiserror = "2"
 tracing = "0.1"
 # `whisper` reads `generation_config.json`; the VoxCPM2 examples read eval
@@ -79,7 +79,7 @@ opus-rs = { version = "0.1", optional = true }
 # The trims ffmpeg applies and symphonia does not: an MP4 edit list and
 # timescale, a Matroska codec delay and discard padding. symphonia still
 # demuxes the packets.
-containr = { version = "0.1", optional = true, features = ["mp4", "mkv"] }
+containr = { version = "0.2", optional = true, features = ["mp4", "mkv"] }
 
 # misaki English G2P: the embedded lexicons are zlib streams, and the port
 # needs NFKC and Unicode general categories. boostr's `zip` already links
@@ -91,7 +91,7 @@ unicode-general-category = { version = "1", optional = true }
 # spaCy tokenizer: its prefix, suffix, infix and URL patterns use lookbehind
 # and lookahead. splintr already links regexr, so nothing new enters the
 # graph.
-regexr = { version = "0.7", optional = true, default-features = false }
+regexr = { version = "0.7.1", optional = true, default-features = false }
 # uroman romanization for VITS checkpoints with `is_uroman: true`. Behind
 # `vits` and no feature of its own: every such checkpoint needs it, and its
 # rayon, regex and rkyv dependencies already link through boostr and splintr.

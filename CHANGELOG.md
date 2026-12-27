@@ -6,29 +6,34 @@ Each release must have a non-empty section here before it can be tagged — `.gi
 
 ## [Unreleased]
 
+## [0.15.0] - 2026-12-27
+
+### Breaking
+
+- This release now requires numr 2.1, boostr 0.16.1, containr 0.2, and regexr 0.7.1.
+
 ### Added
 
-- `track_pitch` follows the pitch of speech as one continuous path, for rebuilding a voice. `estimate_pitch` stays the choice for average pitch statistics.
-- `track_pitch` can also find creaky voice, whose pulses are too slow or uneven for a normal pitch. Set `TrackOptions::creak` to turn it on.
-- `compare` shows where a copy of a recording goes wrong, and whether it is the loudness, pitch, tone, breath, distortion, pulse timing, a click or a blurred vowel. It names the frequencies of breath, distortion and vowel faults, and gives averages per frequency range for the whole file. Both files must keep the same timing.
-- `decode_audio` and the functions around it read AIFF, CAF and MP2 files.
+- Continuous pitch tracking follows speech pitch as a single path and optionally detects creaky voice.
+- Recording comparison identifies where a copy differs in loudness, pitch, tone, breath, distortion, pulse timing, clicks, or blurred vowels.
+- Audio decoding now reads AIFF, CAF, and MP2 files.
 
 ### Changed
 
-- `numr` 2.0, `boostr` 0.16 and `regexr` 0.7 are required.
+- Continuous integration now compiles and tests the live audio output feature.
+- Release automation actions and transitive dependencies are updated to newer versions.
 
 ### Fixed
 
-- The speech check of `voxr-narrate` reads "fifty thousand" and "lima puluh ribu" as 50,000, where it read 50, and knows billions and trillions.
-- `Cargo.lock` lists the workspace crates at their current versions, so `cargo build --locked` works from a checkout.
-- Example run commands name features that exist. They named a removed `audio` feature, which cargo refuses.
-- `decode_audio`, `decode_audio_mono_at` and `decode_audio_file_mono_at` return an error for a WAV file that is cut short. They decoded the part that was there as if it were the whole file. `decode_audio_like_ffmpeg` still plays such a file to its end, as ffmpeg does.
-- `decode_wav` reads a WAV file that has leftover bytes after the end its header declares. It refused such files.
-- Decoding an Ogg file that joins several streams end to end returns all of them. It returned the first one as if it were the whole file.
+- Narration speech checking now reads tens and teens before thousand as one number and recognizes billions and trillions.
+- Truncated WAV files now return an error from strict decoding functions instead of decoding only the partial content.
+- WAV decoding now reads files that contain trailing bytes after the declared header length.
+- Ogg decoding now returns all concatenated logical streams instead of stopping after the first stream.
 - Voice activity segmentation keeps the trailing speech after splitting a long utterance at the maximum duration limit.
 - Whisper transcription resamples audio at sample rates other than 16 kHz before computing features and word timings.
 - Whisper transcription returns decoded text with a replacement character when generation stops inside a multi-byte character.
 - The audio playback pump keeps and writes the remainder of a chunk when the output device accepts only part of it.
+- Example run commands now reference existing feature names.
 
 ## [0.14.0] - 2026-12-20
 
