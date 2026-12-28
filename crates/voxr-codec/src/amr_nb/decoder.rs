@@ -8,11 +8,11 @@ use crate::amr_nb::lsp::{
     lsp_to_lsf, sqrt_f32, stabilize_lsf,
 };
 use crate::amr_nb::tables::{
-    B60, BASE_FIVE_TABLE, CN_LSP_INIT, DTX_LOG_EN_ADJUST, ENERGY_MEAN, ENERGY_PRED_FAC,
-    FIXED_GAIN_ATTEN, FRAME_SIZE, GAINS_HIGH, GAINS_LOW, GAINS_MR475, GRAY_DECODE, HIGHPASS_POLES,
-    HIGHPASS_ZEROS, IR_FILTER_MEDIUM, IR_FILTER_STRONG, IR_FILTER_STRONG_MR795, LP_ORDER,
-    LSF_HIST_MEAN_SCALE, NUM_SUBFRAMES, PITCH_GAIN_ATTEN, PITCH_LAG_MAX, PITCH_LAG_MIN,
-    QUA_GAIN_CODE, QUA_GAIN_PIT, SUBFRAME_SIZE, TRACK_POSITION,
+    B60, CN_LSP_INIT, DTX_LOG_EN_ADJUST, ENERGY_MEAN, ENERGY_PRED_FAC, FIXED_GAIN_ATTEN,
+    FRAME_SIZE, GAINS_HIGH, GAINS_LOW, GAINS_MR475, GRAY_DECODE, HIGHPASS_POLES, HIGHPASS_ZEROS,
+    IR_FILTER_MEDIUM, IR_FILTER_STRONG, IR_FILTER_STRONG_MR795, LP_ORDER, LSF_HIST_MEAN_SCALE,
+    NUM_SUBFRAMES, PITCH_GAIN_ATTEN, PITCH_LAG_MAX, PITCH_LAG_MIN, QUA_GAIN_CODE, QUA_GAIN_PIT,
+    SUBFRAME_SIZE, TRACK_POSITION,
 };
 
 /// Offset in `exc_buf` where the current frame's first sample is written.
@@ -22,6 +22,7 @@ const EXC_BUF_LEN: usize = EXC_OFFSET + FRAME_SIZE + 10;
 /// Gain scale factors matching 3GPP TS 26.090 tables.
 const Q14_INV: f32 = 1.0 / 16_384.0;
 const Q12_INV: f32 = 1.0 / 4_096.0;
+const Q11_INV: f32 = 1.0 / 2_048.0;
 const B60_INV: f32 = 1.0 / 32_768.0;
 
 /// Decode a fractional pitch lag `(lag_int, lag_frac_6)` where `lag_frac_6` is
@@ -47,9 +48,9 @@ pub(crate) fn decode_pitch_lag(ft: u8, sf: usize, index: u16, prev_int: usize) -
             ((clamped / 6) as usize, (clamped % 6) as usize)
         }
     } else if sf == 0 || (sf == 2 && ft >= 2) {
-        // 8-bit absolute lag, 1/3 sample resolution.
+        // 8-bit absolute lag, 1/3 sample resolution (3GPP TS 26.073 `Dec_lag3`).
         if idx < 197 {
-            let total_3 = idx + 59; // 19 + 2/3 ..= 85
+            let total_3 = idx + 58; // 19 + 1/3 ..= 84 + 2/3
             ((total_3 / 3) as usize, ((total_3 % 3) * 2) as usize)
         } else {
             (
@@ -70,19 +71,16 @@ pub(crate) fn decode_pitch_lag(ft: u8, sf: usize, index: u16, prev_int: usize) -
         let clamped = total_3.clamp((PITCH_LAG_MIN as i32) * 3, (PITCH_LAG_MAX as i32) * 3);
         ((clamped / 3) as usize, ((clamped % 3) * 2) as usize)
     } else {
-        // MR475 / MR515 / MR59 / MR67: 4-bit delta, 1/3 sample resolution.
-        let t0_min = (prev_int as i32 - 5).clamp(PITCH_LAG_MIN as i32, 134);
-        let lag = if idx < 4 {
-            t0_min + idx
+        // MR475 / MR515 / MR59 / MR67: 4-bit delta, 1/3 sample resolution
+        // (3GPP TS 26.073 `Dec_lag3` with `flag4 == 1`).
+        let base_lag = (prev_int as i32 - 5).clamp(PITCH_LAG_MIN as i32, 134);
+        let (lag, frac_3) = if idx < 4 {
+            (base_lag + idx, 0)
         } else if idx < 12 {
-            t0_min + 4 + ((idx - 4) / 3)
+            let total_3 = (base_lag + 4) * 3 + (idx - 4) - 1;
+            (total_3 / 3, total_3 % 3)
         } else {
-            t0_min + 7 + (idx - 12)
-        };
-        let frac_3 = if (4..12).contains(&idx) {
-            (idx - 4) % 3
-        } else {
-            0
+            (base_lag + 7 + (idx - 12), 0)
         };
         (
             lag.clamp(PITCH_LAG_MIN as i32, PITCH_LAG_MAX as i32) as usize,
@@ -107,15 +105,20 @@ pub(crate) fn interp_pitch_vector(
         if frac == 0 {
             *dst = exc[idx];
         } else {
+            // 3GPP TS 26.073 `Pred_lt_3or6`: for positive `lag_frac_6`, the
+            // target delay is `base_lag + frac / 6`, so sample lies between
+            // `exc[idx - 1]` and `exc[idx]`.
+            let f_inv = 6 - frac;
+            let base = idx - 1;
             let mut sum = 0.0_f32;
             for k in 0..10 {
-                let c_pos = 6 * k + (6 - frac);
-                let c_neg = 6 * k + frac;
-                if c_pos < B60.len() && idx >= k {
-                    sum += exc[idx - k] * (B60[c_pos] as f32) * B60_INV;
+                let c1 = 6 * k + f_inv;
+                let c2 = 6 * k + frac;
+                if c1 < B60.len() && base >= k {
+                    sum += exc[base - k] * (B60[c1] as f32) * B60_INV;
                 }
-                if c_neg < B60.len() && idx + k + 1 < exc.len() {
-                    sum += exc[idx + k + 1] * (B60[c_neg] as f32) * B60_INV;
+                if c2 < B60.len() && base + k + 1 < exc.len() {
+                    sum += exc[base + k + 1] * (B60[c2] as f32) * B60_INV;
                 }
             }
             *dst = sum;
@@ -136,40 +139,45 @@ pub(crate) fn decode_fixed_vector(
 
     match ft {
         0 | 1 => {
-            // 2-pulse algebraic codebook (MR475 / MR515).
+            // 2-pulse algebraic codebook (MR475 / MR515, 3GPP TS 26.073 `d2_9pf.c`).
             let pos_code = frame.pulse(sf, 0) as usize;
             let sign_code = frame.pulse(sf, 1);
-            let p0 = ((pos_code & 7) * 5 + usize::from(TRACK_POSITION[(pos_code >> 6) & 1]))
+            let j = ((pos_code >> 6) & 1) << 3;
+            let k = sf * 2 + j;
+            let p0 = ((pos_code & 7) * 5 + usize::from(TRACK_POSITION[k])).min(SUBFRAME_SIZE - 1);
+            let p1 = (((pos_code >> 3) & 7) * 5 + usize::from(TRACK_POSITION[k + 1]))
                 .min(SUBFRAME_SIZE - 1);
-            let p1 = (((pos_code >> 3) & 7) * 5
-                + usize::from(TRACK_POSITION[((pos_code >> 6) & 1) + 2]))
-            .min(SUBFRAME_SIZE - 1);
             let s0 = if (sign_code & 1) != 0 { 1.0 } else { -1.0 };
             let s1 = if (sign_code & 2) != 0 { 1.0 } else { -1.0 };
             fixed[p0] += s0;
             fixed[p1] += s1;
         }
         2 => {
-            // 2-pulse algebraic codebook (MR59).
+            // 2-pulse algebraic codebook (MR59, 3GPP TS 26.073 `d2_11pf.c`).
             let pos_code = frame.pulse(sf, 0) as usize;
             let sign_code = frame.pulse(sf, 1);
-            let t0 = (pos_code >> 6) & 3;
-            let t1 = ((pos_code >> 8) & 1) * 2 + 1;
-            let p0 = ((pos_code & 7) * 5 + t0).min(SUBFRAME_SIZE - 1);
-            let p1 = (((pos_code >> 3) & 7) * 5 + t1).min(SUBFRAME_SIZE - 1);
+            let j0 = pos_code & 1;
+            let i0 = (pos_code >> 1) & 7;
+            let j1 = (pos_code >> 4) & 3;
+            let i1 = (pos_code >> 6) & 7;
+            let t1 = if j1 == 3 { 4 } else { j1 };
+            let p0 = (i0 * 5 + j0 * 2 + 1).min(SUBFRAME_SIZE - 1);
+            let p1 = (i1 * 5 + t1).min(SUBFRAME_SIZE - 1);
             let s0 = if (sign_code & 1) != 0 { 1.0 } else { -1.0 };
             let s1 = if (sign_code & 2) != 0 { 1.0 } else { -1.0 };
             fixed[p0] += s0;
             fixed[p1] += s1;
         }
         3 => {
-            // 3-pulse algebraic codebook (MR67).
+            // 3-pulse algebraic codebook (MR67, 3GPP TS 26.073 `d3_14pf.c`).
             let pos_code = frame.pulse(sf, 0) as usize;
             let sign_code = frame.pulse(sf, 1);
-            let shift = (pos_code >> 9) & 3;
-            let tracks = [0usize, 1 + (shift & 1), 3 + ((shift >> 1) & 1)];
-            for (k, &tr) in tracks.iter().enumerate() {
-                let p = (((pos_code >> (k * 3)) & 7) * 5 + tr).min(SUBFRAME_SIZE - 1);
+            let p0 = ((pos_code & 7) * 5).min(SUBFRAME_SIZE - 1);
+            let p1 =
+                (((pos_code >> 4) & 7) * 5 + ((pos_code >> 3) & 1) * 2 + 1).min(SUBFRAME_SIZE - 1);
+            let p2 =
+                (((pos_code >> 8) & 7) * 5 + ((pos_code >> 7) & 1) * 2 + 2).min(SUBFRAME_SIZE - 1);
+            for (k, &p) in [p0, p1, p2].iter().enumerate() {
                 let s = if ((sign_code >> k) & 1) != 0 {
                     1.0
                 } else {
@@ -179,13 +187,16 @@ pub(crate) fn decode_fixed_vector(
             }
         }
         4 | 5 => {
-            // 4-pulse algebraic codebook (MR74 / MR795).
+            // 4-pulse algebraic codebook (MR74 / MR795, 3GPP TS 26.073 `d4_17pf.c`).
             let pos_code = frame.pulse(sf, 0) as usize;
             let sign_code = frame.pulse(sf, 1);
-            let t3 = 3 + ((pos_code >> 12) & 1);
-            let tracks = [0usize, 1, 2, t3];
-            for (k, &tr) in tracks.iter().enumerate() {
-                let p = (((pos_code >> (k * 3)) & 7) * 5 + tr).min(SUBFRAME_SIZE - 1);
+            let p0 = usize::from(GRAY_DECODE[pos_code & 7]).min(SUBFRAME_SIZE - 1);
+            let p1 = (usize::from(GRAY_DECODE[(pos_code >> 3) & 7]) + 1).min(SUBFRAME_SIZE - 1);
+            let p2 = (usize::from(GRAY_DECODE[(pos_code >> 6) & 7]) + 2).min(SUBFRAME_SIZE - 1);
+            let j = (pos_code >> 9) & 1;
+            let p3 =
+                (usize::from(GRAY_DECODE[(pos_code >> 10) & 7]) + 3 + j).min(SUBFRAME_SIZE - 1);
+            for (k, &p) in [p0, p1, p2, p3].iter().enumerate() {
                 let s = if ((sign_code >> k) & 1) != 0 {
                     1.0
                 } else {
@@ -195,44 +206,52 @@ pub(crate) fn decode_fixed_vector(
             }
         }
         6 => {
-            // 8-pulse algebraic codebook (MR102, 4 tracks x 2 pulses).
-            let b0 = BASE_FIVE_TABLE[(frame.pulse(sf, 4) as usize) & 0x7F];
-            let b1 = BASE_FIVE_TABLE[(frame.pulse(sf, 5) as usize) & 0x7F];
-            let b2 = BASE_FIVE_TABLE[(frame.pulse(sf, 6) as usize) & 0x7F];
-            let p_hi = [
-                (frame.pulse(sf, 4) >> 7) as usize,
-                (frame.pulse(sf, 5) >> 7) as usize,
-                (frame.pulse(sf, 6) >> 6) as usize,
-            ];
-            let pos_a = [
-                b0[0] as usize * 4,
-                b0[1] as usize * 4 + 1,
-                b0[2] as usize * 4 + 2,
-                b1[0] as usize * 4 + 3,
-            ];
-            let pos_b = [
-                (b1[1] as usize + (p_hi[0] & 1) * 5) * 4,
-                (b1[2] as usize + (p_hi[1] & 1) * 5) * 4 + 1,
-                (b2[0] as usize + (p_hi[2] & 1) * 5) * 4 + 2,
-                (b2[1] as usize + (b2[2] as usize & 1) * 5) * 4 + 3,
-            ];
+            // 8-pulse algebraic codebook (MR102, 3GPP TS 26.073 `d8_31pf.c`).
+            let decompress10 = |msbs: usize, lsbs: usize| -> (usize, usize, usize) {
+                let m = msbs.min(124);
+                let rem = m % 25;
+                let l_low = lsbs & 3;
+                (
+                    (rem % 5) * 2 + (l_low & 1),
+                    (rem / 5) * 2 + (l_low >> 1),
+                    (m / 25) * 2 + ((lsbs >> 2) & 1),
+                )
+            };
+            let w0 = frame.pulse(sf, 4) as usize;
+            let w1 = frame.pulse(sf, 5) as usize;
+            let w2 = frame.pulse(sf, 6) as usize;
+            let mut pos_idx = [0usize; 8];
+            let (p0, p4, p1) = decompress10(w0 >> 3, w0 & 7);
+            pos_idx[0] = p0;
+            pos_idx[4] = p4;
+            pos_idx[1] = p1;
+            let (p5, p2, p6) = decompress10(w1 >> 3, w1 & 7);
+            pos_idx[5] = p5;
+            pos_idx[2] = p2;
+            pos_idx[6] = p6;
+            let m2 = (w2 >> 2).min(24);
+            pos_idx[3] = (m2 % 5) * 2 + (w2 & 1);
+            pos_idx[7] = (m2 / 5) * 2 + ((w2 >> 1) & 1);
+
             for tr in 0..4 {
                 let s = if (frame.pulse(sf, tr) & 1) != 0 {
                     -1.0
                 } else {
                     1.0
                 };
-                let pa = pos_a[tr].min(SUBFRAME_SIZE - 1);
-                let pb = pos_b[tr].min(SUBFRAME_SIZE - 1);
+                let pa = (pos_idx[tr] * 4 + tr).min(SUBFRAME_SIZE - 1);
+                let pb = (pos_idx[tr + 4] * 4 + tr).min(SUBFRAME_SIZE - 1);
                 fixed[pa] += s;
                 fixed[pb] += if pb < pa { -s } else { s };
             }
         }
         _ => {
-            // 10-pulse algebraic codebook (MR122, 5 tracks x 2 pulses).
+            // 10-pulse algebraic codebook (MR122, 3GPP TS 26.073 `d1035pf.c`).
+            // In `ORDER_MR122`, `pulse(sf, 2*tr)` holds 3-bit `index[tr+5]` and
+            // `pulse(sf, 2*tr+1)` holds 4-bit `index[tr]` (sign in bit 3).
             for tr in 0..5 {
-                let g0 = frame.pulse(sf, tr) as usize;
-                let g1 = frame.pulse(sf, tr + 5) as usize;
+                let g1 = frame.pulse(sf, 2 * tr) as usize;
+                let g0 = frame.pulse(sf, 2 * tr + 1) as usize;
                 let p0 = (usize::from(GRAY_DECODE[g0 & 7]) + tr).min(SUBFRAME_SIZE - 1);
                 let p1 = (usize::from(GRAY_DECODE[g1 & 7]) + tr).min(SUBFRAME_SIZE - 1);
                 let sign = if (g0 & 8) != 0 { -1.0 } else { 1.0 };
@@ -346,13 +365,12 @@ impl AmrNbDecCore {
     }
 
     fn update_en_history(&mut self, factor: f32) {
-        let f = factor.clamp(0.125, 8.0);
+        let f = factor.max(1e-4);
         let log_f = 20.0 * log2_f32(f) * core::f32::consts::LOG10_2;
-        let clamped = log_f.clamp(-14.0, 4.0);
         self.past_qua_en[3] = self.past_qua_en[2];
         self.past_qua_en[2] = self.past_qua_en[1];
         self.past_qua_en[1] = self.past_qua_en[0];
-        self.past_qua_en[0] = clamped;
+        self.past_qua_en[0] = log_f.clamp(-30.0, 20.0);
     }
 
     fn predict_fixed_gain(&self, ft: u8, fixed: &[f32; SUBFRAME_SIZE]) -> f32 {
@@ -389,7 +407,7 @@ impl AmrNbDecCore {
             _ => {
                 // MR795 / MR122: separate scalar indices.
                 let gp = QUA_GAIN_PIT[(frame.p_gain(sf) as usize) & 0x0F] as f32 * Q14_INV;
-                let gf = QUA_GAIN_CODE[(frame.fixed_gain(sf) as usize) & 0x1F] as f32 * Q12_INV;
+                let gf = QUA_GAIN_CODE[(frame.fixed_gain(sf) as usize) & 0x1F] as f32 * Q11_INV;
                 (gp, gf)
             }
         }
@@ -427,7 +445,9 @@ impl AmrNbDecCore {
             self.hpf_x[0] = x0;
             self.hpf_y[1] = self.hpf_y[0];
             self.hpf_y[0] = y0.clamp(-32_768.0, 32_767.0);
-            *s = self.hpf_y[0];
+            // 3GPP TS 26.073 `Post_Process` scales output up by 2.0 to undo
+            // the encoder `Pre_Process` 0.5x attenuation.
+            *s = (2.0 * self.hpf_y[0]).clamp(-32_768.0, 32_767.0);
         }
     }
 

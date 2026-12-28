@@ -411,3 +411,56 @@ fn adversarial_random_byte_sweep() {
         let _ = dec.decode_i16(&buf[..len], &mut out);
     }
 }
+
+#[test]
+fn all_modes_preserve_level_without_clipping() {
+    let pcm = make_speech_like_i16(20);
+    let src_rms = {
+        let sum: f64 = pcm
+            .iter()
+            .map(|&s| {
+                let f = s as f64 / 32768.0;
+                f * f
+            })
+            .sum();
+        20.0 * (sum / pcm.len() as f64).sqrt().max(1e-9).log10()
+    };
+
+    for &mode in &ALL_MODES {
+        let mut enc = AmrNbEncoder::new(AmrNbConfig { mode, dtx: false });
+        let mut dec = AmrNbDecoder::new();
+        let mut pkt = [0u8; 32];
+        let mut decoded = Vec::with_capacity(pcm.len());
+        let mut out = [0i16; 160];
+
+        for chunk in pcm.as_chunks::<160>().0 {
+            let e = enc.encode_i16(chunk, &mut pkt).unwrap();
+            let d = dec.decode_i16(&pkt[..e.bytes_written], &mut out).unwrap();
+            decoded.extend_from_slice(&out[..d.samples_per_channel]);
+        }
+
+        let dec_rms = {
+            let sum: f64 = decoded
+                .iter()
+                .map(|&s| {
+                    let f = s as f64 / 32768.0;
+                    f * f
+                })
+                .sum();
+            20.0 * (sum / decoded.len() as f64).sqrt().max(1e-9).log10()
+        };
+        let dec_peak = decoded
+            .iter()
+            .map(|&s| (s as f64).abs() / 32768.0)
+            .fold(0.0_f64, f64::max);
+
+        assert!(
+            (dec_rms - src_rms).abs() < 8.0,
+            "{mode:?}: RMS drifted too far: src={src_rms:.1} dB dec={dec_rms:.1} dB"
+        );
+        assert!(
+            dec_peak < 0.99,
+            "{mode:?}: decoded output clipped: peak={dec_peak:.3}"
+        );
+    }
+}

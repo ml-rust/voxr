@@ -3,7 +3,7 @@
 //! Mirrors how blazr's `load_model` resolves an LLM argument (built-in ID vs
 //! direct path vs HF cache): callers hand the resolver a `--voice SPEC` value,
 //! it figures out where the file lives, delegates format dispatch to
-//! `load_voice_style`, and returns a ready tensor.
+//! `load_voice_pack`, and returns a ready tensor.
 //!
 //! SPEC forms accepted:
 //!

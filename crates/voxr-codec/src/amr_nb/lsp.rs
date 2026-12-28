@@ -9,8 +9,9 @@ use crate::amr_nb::tables::{
     LSF_5_2, LSF_5_3, LSF_5_4, LSF_5_5, LSF_5_MEAN, LSF_GAP_HZ, LSF_MAX_HZ, LSF_MIN_HZ, PRED_FAC,
 };
 
-/// Scale factor converting 3GPP Q15 LSF codebook entries to Hz (`8000 / 65536`).
-pub(crate) const LSF_R_FACTOR: f32 = 4000.0 / 32_768.0;
+/// Scale factor converting 3GPP Q15 LSF codebook entries to Hz (`8000 / 32768`,
+/// matching 3GPP TS 26.073 where `16384 = pi = 4000 Hz`).
+pub(crate) const LSF_R_FACTOR: f32 = 8000.0 / 32_768.0;
 /// `PI / 4000.0` converting Hz in `[0, 4000]` to radians in `[0, PI]`.
 pub(crate) const HZ_TO_RAD: f32 = PI / 4000.0;
 /// `4000.0 / PI` converting radians in `[0, PI]` to Hz in `[0, 4000]`.

@@ -1146,6 +1146,7 @@ pub(crate) const ORDER_MR122: &[BitFieldDesc] = &[
 pub(crate) const FRAME_SIZES_NB: [usize; 9] = [12, 13, 15, 17, 19, 20, 26, 31, 5];
 
 /// Base-5 position decoder table for 8-pulse algebraic codebook.
+#[allow(dead_code)]
 pub(crate) const BASE_FIVE_TABLE: [[u8; 3]; 128] = [
     [0, 0, 0],
     [0, 0, 1],

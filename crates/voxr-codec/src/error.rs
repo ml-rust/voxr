@@ -6,6 +6,7 @@ use crate::CodecId;
 
 /// Errors returned by codec encoders, decoders, parsers, and resamplers.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Error {
     /// A config parameter is invalid or unsupported.
     InvalidConfig {

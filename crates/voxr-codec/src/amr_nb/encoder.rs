@@ -18,6 +18,7 @@ const EXC_OFFSET: usize = 195;
 const EXC_BUF_LEN: usize = EXC_OFFSET + FRAME_SIZE + 10;
 const Q14_INV: f32 = 1.0 / 16_384.0;
 const Q12_INV: f32 = 1.0 / 4_096.0;
+const Q11_INV: f32 = 1.0 / 2_048.0;
 const WIN_INV: f32 = 1.0 / 32_768.0;
 const PITCH_GAIN_MAX: f32 = 0.98;
 const DTX_HANGOVER_FRAMES: u8 = 7;
@@ -89,8 +90,10 @@ impl AmrNbEncCore {
             self.hpf_x[1] = self.hpf_x[0];
             self.hpf_x[0] = x0;
             self.hpf_y[1] = self.hpf_y[0];
+            // 3GPP TS 26.073 `Pre_Process` scales input down by 0.5 before
+            // LPC analysis and fixed-codebook energy prediction.
             self.hpf_y[0] = y0.clamp(-32_768.0, 32_767.0);
-            *dst = self.hpf_y[0];
+            *dst = 0.5 * self.hpf_y[0];
         }
     }
 
@@ -202,7 +205,7 @@ impl AmrNbEncCore {
         } else if sf == 0 || (sf == 2 && ft >= 2) {
             if lag <= 85 {
                 let frac3 = (best_frac as i32 / 2).clamp(0, 2);
-                ((lag * 3 + frac3) - 59).clamp(0, 196) as u16
+                ((lag * 3 + frac3) - 58).clamp(0, 196) as u16
             } else {
                 (lag + 112).clamp(197, 255) as u16
             }
@@ -215,13 +218,14 @@ impl AmrNbEncCore {
             let frac3 = (best_frac as i32 / 2).clamp(0, 2);
             ((lag * 3 + frac3) - t0_min * 3 + 2).clamp(0, 31) as u16
         } else {
-            let t0_min = (prev_int as i32 - 5).clamp(PITCH_LAG_MIN as i32, 134);
-            let d = lag - t0_min;
+            let base_lag = (prev_int as i32 - 5).clamp(PITCH_LAG_MIN as i32, 134);
+            let frac3 = (best_frac as i32 / 2).clamp(0, 2);
+            let d = lag - base_lag;
             if d <= 3 {
                 d.clamp(0, 3) as u16
             } else if d <= 6 {
-                let frac3 = (best_frac as i32 / 2).clamp(0, 2);
-                (4 + (d - 4) * 3 + frac3).clamp(4, 11) as u16
+                let total_3 = lag * 3 + frac3;
+                (total_3 - (base_lag + 4) * 3 + 5).clamp(4, 11) as u16
             } else {
                 (12 + (d - 7)).clamp(12, 15) as u16
             }
@@ -237,7 +241,7 @@ impl AmrNbEncCore {
     ) {
         match ft {
             0 | 1 => {
-                // 2-pulse search across tracks.
+                // 2-pulse search across tracks (3GPP TS 26.073 `c2_9pf.c`).
                 let mut best_p0 = 0usize;
                 let mut best_p1 = 0usize;
                 let mut best_s0 = 1u16;
@@ -245,8 +249,9 @@ impl AmrNbEncCore {
                 let mut best_score = -1.0_f32;
                 let mut best_set = 0usize;
                 for set in 0..2 {
-                    let t0 = usize::from(TRACK_POSITION[set]);
-                    let t1 = usize::from(TRACK_POSITION[set + 2]);
+                    let k = sf * 2 + (set << 3);
+                    let t0 = usize::from(TRACK_POSITION[k]);
+                    let t1 = usize::from(TRACK_POSITION[k + 1]);
                     let (mut p0, mut v0) = (0usize, 0.0_f32);
                     let (mut p1, mut v1) = (0usize, 0.0_f32);
                     for i in 0..8 {
@@ -275,22 +280,25 @@ impl AmrNbEncCore {
                 frame.set_pulse(sf, 1, best_s0 | (best_s1 << 1));
             }
             2 => {
-                // 2-pulse search (MR59).
+                // 2-pulse search (MR59, 3GPP TS 26.073 `c2_11pf.c`).
                 let mut best_code = 0u16;
                 let mut best_signs = 0u16;
                 let mut best_score = -1.0_f32;
-                for t0 in 0..4usize {
-                    for b1 in 0..2usize {
-                        let t1 = b1 * 2 + 1;
-                        let (mut p0, mut v0) = (0usize, 0.0_f32);
+                for j0 in 0..2usize {
+                    let t0 = j0 * 2 + 1;
+                    let (mut p0, mut v0) = (0usize, 0.0_f32);
+                    for i in 0..8 {
+                        let idx0 = (i * 5 + t0).min(SUBFRAME_SIZE - 1);
+                        if abs_f32(target[idx0]) >= abs_f32(v0) {
+                            v0 = target[idx0];
+                            p0 = i;
+                        }
+                    }
+                    for j1 in 0..4usize {
+                        let t1 = if j1 == 3 { 4 } else { j1 };
                         let (mut p1, mut v1) = (0usize, 0.0_f32);
                         for i in 0..8 {
-                            let idx0 = (i * 5 + t0).min(SUBFRAME_SIZE - 1);
                             let idx1 = (i * 5 + t1).min(SUBFRAME_SIZE - 1);
-                            if abs_f32(target[idx0]) >= abs_f32(v0) {
-                                v0 = target[idx0];
-                                p0 = i;
-                            }
                             if abs_f32(target[idx1]) >= abs_f32(v1) {
                                 v1 = target[idx1];
                                 p1 = i;
@@ -299,7 +307,7 @@ impl AmrNbEncCore {
                         let score = abs_f32(v0) + abs_f32(v1);
                         if score > best_score {
                             best_score = score;
-                            best_code = (p0 | (p1 << 3) | (t0 << 6) | (b1 << 8)) as u16;
+                            best_code = (j0 | (p0 << 1) | (j1 << 4) | (p1 << 6)) as u16;
                             best_signs = u16::from(v0 >= 0.0) | (u16::from(v1 >= 0.0) << 1);
                         }
                     }
@@ -308,73 +316,102 @@ impl AmrNbEncCore {
                 frame.set_pulse(sf, 1, best_signs);
             }
             3 => {
-                // 3-pulse search (MR67).
-                let mut best_code = 0u16;
-                let mut best_signs = 0u16;
-                let mut best_score = -1.0_f32;
-                for shift in 0..4usize {
-                    let tracks = [0usize, 1 + (shift & 1), 3 + ((shift >> 1) & 1)];
-                    let mut score = 0.0_f32;
-                    let mut code = (shift << 9) as u16;
-                    let mut signs = 0u16;
-                    for (k, &tr) in tracks.iter().enumerate() {
-                        let (mut p, mut v) = (0usize, 0.0_f32);
-                        for i in 0..8 {
-                            let idx = (i * 5 + tr).min(SUBFRAME_SIZE - 1);
-                            if abs_f32(target[idx]) >= abs_f32(v) {
-                                v = target[idx];
-                                p = i;
-                            }
-                        }
-                        score += abs_f32(v);
-                        code |= (p << (k * 3)) as u16;
-                        signs |= u16::from(v >= 0.0) << k;
-                    }
-                    if score > best_score {
-                        best_score = score;
-                        best_code = code;
-                        best_signs = signs;
+                // 3-pulse search (MR67, 3GPP TS 26.073 `c3_14pf.c`).
+                let (mut p0, mut v0) = (0usize, 0.0_f32);
+                for i in 0..8 {
+                    let idx = i * 5;
+                    if abs_f32(target[idx]) >= abs_f32(v0) {
+                        v0 = target[idx];
+                        p0 = i;
                     }
                 }
-                frame.set_pulse(sf, 0, best_code);
-                frame.set_pulse(sf, 1, best_signs);
+                let mut best_p1 = 0usize;
+                let mut best_j1 = 0usize;
+                let mut best_v1 = 0.0_f32;
+                for j1 in 0..2usize {
+                    let tr = j1 * 2 + 1;
+                    for i in 0..8 {
+                        let idx = (i * 5 + tr).min(SUBFRAME_SIZE - 1);
+                        if abs_f32(target[idx]) >= abs_f32(best_v1) {
+                            best_v1 = target[idx];
+                            best_p1 = i;
+                            best_j1 = j1;
+                        }
+                    }
+                }
+                let mut best_p2 = 0usize;
+                let mut best_j2 = 0usize;
+                let mut best_v2 = 0.0_f32;
+                for j2 in 0..2usize {
+                    let tr = j2 * 2 + 2;
+                    for i in 0..8 {
+                        let idx = (i * 5 + tr).min(SUBFRAME_SIZE - 1);
+                        if abs_f32(target[idx]) >= abs_f32(best_v2) {
+                            best_v2 = target[idx];
+                            best_p2 = i;
+                            best_j2 = j2;
+                        }
+                    }
+                }
+                let code =
+                    (p0 | (best_j1 << 3) | (best_p1 << 4) | (best_j2 << 7) | (best_p2 << 8)) as u16;
+                let signs = u16::from(v0 >= 0.0)
+                    | (u16::from(best_v1 >= 0.0) << 1)
+                    | (u16::from(best_v2 >= 0.0) << 2);
+                frame.set_pulse(sf, 0, code);
+                frame.set_pulse(sf, 1, signs);
             }
             4 | 5 => {
-                // 4-pulse search (MR74 / MR795).
-                let mut best_code = 0u16;
-                let mut best_signs = 0u16;
-                let mut best_score = -1.0_f32;
-                for b3 in 0..2usize {
-                    let tracks = [0usize, 1, 2, 3 + b3];
-                    let mut score = 0.0_f32;
-                    let mut code = (b3 << 12) as u16;
-                    let mut signs = 0u16;
-                    for (k, &tr) in tracks.iter().enumerate() {
-                        let (mut p, mut v) = (0usize, 0.0_f32);
-                        for i in 0..8 {
-                            let idx = (i * 5 + tr).min(SUBFRAME_SIZE - 1);
-                            if abs_f32(target[idx]) >= abs_f32(v) {
-                                v = target[idx];
-                                p = i;
-                            }
+                // 4-pulse search (MR74 / MR795, 3GPP TS 26.073 `c4_17pf.c`).
+                let encode_gray = |pos_div_5: usize| -> usize {
+                    let target_p = (pos_div_5 * 5).min(35);
+                    for (g, &val) in GRAY_DECODE.iter().enumerate() {
+                        if usize::from(val) == target_p {
+                            return g;
                         }
-                        score += abs_f32(v);
-                        code |= (p << (k * 3)) as u16;
-                        signs |= u16::from(v >= 0.0) << k;
                     }
-                    if score > best_score {
-                        best_score = score;
-                        best_code = code;
-                        best_signs = signs;
+                    0
+                };
+                let mut best_pos = [0usize; 3];
+                let mut best_val = [0.0_f32; 3];
+                for tr in 0..3usize {
+                    for i in 0..8 {
+                        let idx = i * 5 + tr;
+                        if abs_f32(target[idx]) >= abs_f32(best_val[tr]) {
+                            best_val[tr] = target[idx];
+                            best_pos[tr] = i;
+                        }
                     }
                 }
-                frame.set_pulse(sf, 0, best_code);
-                frame.set_pulse(sf, 1, best_signs);
+                let mut best_p3 = 0usize;
+                let mut best_j = 0usize;
+                let mut best_v3 = 0.0_f32;
+                for j in 0..2usize {
+                    let tr = 3 + j;
+                    for i in 0..8 {
+                        let idx = (i * 5 + tr).min(SUBFRAME_SIZE - 1);
+                        if abs_f32(target[idx]) >= abs_f32(best_v3) {
+                            best_v3 = target[idx];
+                            best_p3 = i;
+                            best_j = j;
+                        }
+                    }
+                }
+                let code = (encode_gray(best_pos[0])
+                    | (encode_gray(best_pos[1]) << 3)
+                    | (encode_gray(best_pos[2]) << 6)
+                    | (best_j << 9)
+                    | (encode_gray(best_p3) << 10)) as u16;
+                let signs = u16::from(best_val[0] >= 0.0)
+                    | (u16::from(best_val[1] >= 0.0) << 1)
+                    | (u16::from(best_val[2] >= 0.0) << 2)
+                    | (u16::from(best_v3 >= 0.0) << 3);
+                frame.set_pulse(sf, 0, code);
+                frame.set_pulse(sf, 1, signs);
             }
             6 => {
-                // 8-pulse search (MR102, 4 tracks x 2 pulses).
-                let mut pa = [0usize; 4];
-                let mut pb = [0usize; 4];
+                // 8-pulse search (MR102, 3GPP TS 26.073 `s10_8pf.c`).
+                let mut pos_idx = [0usize; 8];
                 for tr in 0..4 {
                     let (mut p0, mut v0) = (0usize, -1.0_f32);
                     let (mut p1, mut v1) = (0usize, -1.0_f32);
@@ -391,23 +428,26 @@ impl AmrNbEncCore {
                             p1 = i;
                         }
                     }
-                    pa[tr] = p0 % 5;
-                    pb[tr] = p1;
-                    let idx0 = (pa[tr] * 4 + tr).min(SUBFRAME_SIZE - 1);
+                    pos_idx[tr] = p0;
+                    pos_idx[tr + 4] = p1;
+                    let idx0 = (p0 * 4 + tr).min(SUBFRAME_SIZE - 1);
                     frame.set_pulse(sf, tr, u16::from(target[idx0] < 0.0));
                 }
-                let q0 = (pa[0] * 25 + pa[1] * 5 + pa[2]).min(124);
-                let q1 = (pa[3] * 25 + (pb[0] % 5) * 5 + (pb[1] % 5)).min(124);
-                let q2 = ((pb[2] % 5) * 25 + (pb[3] % 5) * 5 + usize::from(pb[3] >= 5)).min(124);
-                let h0 = usize::from(pb[0] >= 5) << 7;
-                let h1 = usize::from(pb[1] >= 5) << 7;
-                let h2 = usize::from(pb[2] >= 5) << 6;
-                frame.set_pulse(sf, 4, (q0 | h0) as u16);
-                frame.set_pulse(sf, 5, (q1 | h1) as u16);
-                frame.set_pulse(sf, 6, (q2 | h2) as u16);
+                let compress10 = |a: usize, b: usize, c: usize| -> u16 {
+                    let msbs = (a >> 1) + (b >> 1) * 5 + (c >> 1) * 25;
+                    let lsbs = (a & 1) | ((b & 1) << 1) | ((c & 1) << 2);
+                    ((msbs << 3) | lsbs) as u16
+                };
+                frame.set_pulse(sf, 4, compress10(pos_idx[0], pos_idx[4], pos_idx[1]));
+                frame.set_pulse(sf, 5, compress10(pos_idx[5], pos_idx[2], pos_idx[6]));
+                let m2 = (pos_idx[3] >> 1) + (pos_idx[7] >> 1) * 5;
+                let l2 = (pos_idx[3] & 1) | ((pos_idx[7] & 1) << 1);
+                frame.set_pulse(sf, 6, ((m2 << 2) | l2) as u16);
             }
             _ => {
-                // 10-pulse search (MR122, 5 tracks x 2 pulses, Gray-coded).
+                // 10-pulse search (MR122, 3GPP TS 26.073 `c1035pf.c`).
+                // In `ORDER_MR122`, `pulse(sf, 2*tr)` holds 3-bit `index[tr+5]`
+                // and `pulse(sf, 2*tr+1)` holds 4-bit `index[tr]` (sign in bit 3).
                 let encode_gray = |pos_div_5: usize| -> u16 {
                     let target_p = (pos_div_5 * 5).min(35);
                     for (g, &val) in GRAY_DECODE.iter().enumerate() {
@@ -437,8 +477,8 @@ impl AmrNbEncCore {
                     let sign_bit = u16::from(target[idx0] < 0.0) << 3;
                     let g0 = encode_gray(p0);
                     let g1 = encode_gray(p1);
-                    frame.set_pulse(sf, tr, g0 | sign_bit);
-                    frame.set_pulse(sf, tr + 5, g1);
+                    frame.set_pulse(sf, 2 * tr, g1);
+                    frame.set_pulse(sf, 2 * tr + 1, g0 | sign_bit);
                 }
             }
         }
@@ -459,13 +499,12 @@ impl AmrNbEncCore {
     }
 
     fn update_en_history(&mut self, factor: f32) {
-        let f = factor.clamp(0.125, 8.0);
+        let f = factor.max(1e-4);
         let log_f = 20.0 * log2_f32(f) * core::f32::consts::LOG10_2;
-        let clamped = log_f.clamp(-14.0, 4.0);
         self.past_qua_en[3] = self.past_qua_en[2];
         self.past_qua_en[2] = self.past_qua_en[1];
         self.past_qua_en[1] = self.past_qua_en[0];
-        self.past_qua_en[0] = clamped;
+        self.past_qua_en[0] = log_f.clamp(-30.0, 20.0);
     }
 
     fn quantize_gains(
@@ -556,7 +595,7 @@ impl AmrNbEncCore {
                 let mut best_f = 0usize;
                 let mut best_fe = f32::MAX;
                 for (i, &val) in QUA_GAIN_CODE.iter().enumerate() {
-                    let err = abs_f32(val as f32 * Q12_INV - gf_t);
+                    let err = abs_f32(val as f32 * Q11_INV - gf_t);
                     if err < best_fe {
                         best_fe = err;
                         best_f = i;
@@ -566,7 +605,7 @@ impl AmrNbEncCore {
                 frame.set_fixed_gain(sf, best_f as u16);
                 (
                     QUA_GAIN_PIT[best_p] as f32 * Q14_INV,
-                    QUA_GAIN_CODE[best_f] as f32 * Q12_INV,
+                    QUA_GAIN_CODE[best_f] as f32 * Q11_INV,
                 )
             }
         }

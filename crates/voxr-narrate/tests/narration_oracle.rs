@@ -69,6 +69,7 @@ fn reason(e: Error) -> String {
         | Error::Recognizer { reason }
         | Error::Engine { reason }
         | Error::File { reason } => reason,
+        other => other.to_string(),
     }
 }
 
