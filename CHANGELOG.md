@@ -6,6 +6,12 @@ Each release must have a non-empty section here before it can be tagged — `.gi
 
 ## [Unreleased]
 
+## [0.16.0] - 2026-12-28
+
+### Breaking
+
+- This release now requires numr 3.0 and boostr 0.17.
+
 ## [0.15.0] - 2026-12-27
 
 ### Breaking

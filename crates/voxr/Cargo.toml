@@ -1,6 +1,6 @@
 [package]
 name = "voxr"
-version = "0.15.0"
+version = "0.16.0"
 edition = "2024"
 rust-version = "1.95"
 description = "Audio and speech library for Rust: text-to-speech, speech-to-text, voice activity detection, audio decode and DSP, on boostr models with no ffmpeg or Python"
@@ -28,9 +28,9 @@ name = "voxr"
 bench = false
 
 [dependencies]
-boostr = { version = "0.16.1", default-features = false, features = ["cpu", "audio"] }
+boostr = { version = "0.17", default-features = false, features = ["cpu", "audio"] }
 # The denoiser runs its STFT through numr's CPU client.
-numr = "2.1"
+numr = "3.0"
 thiserror = "2"
 tracing = "0.1"
 # `whisper` reads `generation_config.json`; the VoxCPM2 examples read eval
@@ -97,7 +97,7 @@ regexr = { version = "0.7.1", optional = true, default-features = false }
 # rayon, regex and rkyv dependencies already link through boostr and splintr.
 uroman = { version = "0.7", optional = true }
 # Packet-level VoIP codecs and exact-rational streaming resampling.
-voxr-codec = { path = "../voxr-codec", version = "=0.15.0", default-features = false, optional = true }
+voxr-codec = { path = "../voxr-codec", version = "=0.16.0", default-features = false, optional = true }
 # Runtime dynamic loading of OS audio libraries (for example libasound.so.2 on
 # Linux) behind `audio-out`, avoiding build-time system dev headers.
 libloading = { version = "0.9", optional = true }
