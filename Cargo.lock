@@ -178,9 +178,9 @@ dependencies = [
 
 [[package]]
 name = "boostr"
-version = "0.16.1"
+version = "0.17.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4ad71631c5f611f25f53f02421578bca8200587fb3b5ac0d4b54b1a2ff42d323"
+checksum = "bc4f75b72478ff14710b24305a167525a91f5f779ce380230a07171b8b381f3f"
 dependencies = [
  "blake3",
  "bytemuck",
@@ -197,7 +197,7 @@ dependencies = [
  "serde-saphyr",
  "serde_json",
  "splintr",
- "thiserror 2.0.24",
+ "thiserror 2.0.27",
  "tracing",
  "wgpu",
  "zip",
@@ -229,7 +229,7 @@ checksum = "46d07918caa9eeaaf06b7873925c53a61daac173539b4f7715090745e44e4e69"
 dependencies = [
  "proc-macro2",
  "quote",
- "syn 3.0.11",
+ "syn 3.0.12",
 ]
 
 [[package]]
@@ -249,7 +249,7 @@ checksum = "6a1f896587b6f2c069c73d2f0913e2d590c3990285cd2f0b6aa02b786b4c679c"
 dependencies = [
  "proc-macro2",
  "quote",
- "syn 3.0.11",
+ "syn 3.0.12",
 ]
 
 [[package]]
@@ -707,7 +707,7 @@ dependencies = [
  "hashbrown 0.16.1",
  "log",
  "presser",
- "thiserror 2.0.24",
+ "thiserror 2.0.27",
  "windows",
 ]
 
@@ -1063,7 +1063,7 @@ dependencies = [
  "once_cell",
  "rustc-hash 1.1.0",
  "spirv",
- "thiserror 2.0.24",
+ "thiserror 2.0.27",
  "unicode-ident",
 ]
 
@@ -1182,9 +1182,9 @@ dependencies = [
 
 [[package]]
 name = "numr"
-version = "2.1.0"
+version = "3.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fa1f12e377bd6dd5e4e252f9bf3d6ef04f9ad289073039b39092b47ce97ac281"
+checksum = "664e33807766afaf818327f6d2c2c128db6c3e6f9f7581b39993d8d1b277ebba"
 dependencies = [
  "bytemuck",
  "cudarc",
@@ -1196,7 +1196,7 @@ dependencies = [
  "rayon",
  "rkyv",
  "smallvec",
- "thiserror 2.0.24",
+ "thiserror 2.0.27",
  "wgpu",
 ]
 
@@ -1479,7 +1479,7 @@ dependencies = [
  "proc-macro-error-attr3",
  "proc-macro2",
  "quote",
- "syn 3.0.11",
+ "syn 3.0.12",
 ]
 
 [[package]]
@@ -1514,14 +1514,14 @@ checksum = "1c8d9ca532f185d5d4db7a7c9d51420b452168ea1c2b913953281bd6fe1fcbd0"
 dependencies = [
  "proc-macro2",
  "quote",
- "syn 3.0.11",
+ "syn 3.0.12",
 ]
 
 [[package]]
 name = "pxfm"
-version = "0.2.4"
+version = "0.2.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "26c301690eb006f320690710c034b16ae9951e083276b5c0adc6dce26be3d1ae"
+checksum = "740e594f0899d249fa3a476bb2bdb6e1854ab64aa7729113a19b16db138a0a1c"
 
 [[package]]
 name = "quote"
@@ -1788,20 +1788,18 @@ checksum = "1c25ef604ac7dd839d44d64648952ea23c97866f124ff671b0ed2cf3ad9bb06e"
 dependencies = [
  "proc-macro2",
  "quote",
- "syn 3.0.11",
+ "syn 3.0.12",
 ]
 
 [[package]]
 name = "rubato"
-version = "5.1.1"
+version = "5.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bea0c5a5abf647b38a9b1965cc00189af6a9988721a04e87a71c1721ea2ebff1"
+checksum = "ceb72856829300f8236039d8cd21e962c88b03a01e3ad4dfd542f197a3c04f08"
 dependencies = [
  "audioadapter",
  "audioadapter-buffers",
- "num-integer",
  "num-traits",
- "visibility",
  "windowfunctions",
 ]
 
@@ -1901,7 +1899,7 @@ checksum = "b0ae7ca74a3d1f19b1f0505dd53c9be96d8f4b54175516764124da7422cfb85e"
 dependencies = [
  "proc-macro2",
  "quote",
- "syn 3.0.11",
+ "syn 3.0.12",
 ]
 
 [[package]]
@@ -2011,7 +2009,7 @@ dependencies = [
  "serde_json",
  "splintr-vocab-cl100k",
  "splintr-vocab-whisper",
- "thiserror 2.0.24",
+ "thiserror 2.0.27",
  "unicode-general-category",
  "unicode-normalization",
  "unicode-segmentation",
@@ -2261,9 +2259,9 @@ dependencies = [
 
 [[package]]
 name = "syn"
-version = "3.0.11"
+version = "3.0.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5a94fe7f87ab77057b1672484e386eb8645b0b9b59db4ee8caca9ee41997aef2"
+checksum = "b72eeaa69e2cd64084ba427a92c2838858189ee7942021345e2e5cedf20f3ae5"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -2303,11 +2301,11 @@ dependencies = [
 
 [[package]]
 name = "thiserror"
-version = "2.0.24"
+version = "2.0.27"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c21300cb2a837045128c2d4c73955e9e85128ad08d789c1b41c24ee1b116d8d6"
+checksum = "ea02127266918ef4da7ab8c4599b7fbd21e7bc6627fc2454b9834b3a17cfb7c6"
 dependencies = [
- "thiserror-impl 2.0.24",
+ "thiserror-impl 2.0.27",
 ]
 
 [[package]]
@@ -2323,13 +2321,14 @@ dependencies = [
 
 [[package]]
 name = "thiserror-impl"
-version = "2.0.24"
+version = "2.0.27"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a34eeede7ab47a68da2c8682932c532f95f05d48040854615b1abea0beb3f2a1"
+checksum = "8affb847cf9e2042115052c2c7103652ebffd3a83225849e2434b0266e7a0e1f"
 dependencies = [
  "proc-macro2",
  "quote",
- "syn 3.0.11",
+ "syn 3.0.12",
+ "unicode-ident",
 ]
 
 [[package]]
@@ -2366,7 +2365,7 @@ checksum = "a1bf18edb3c3149ac77584ae2b04ad490ff938f9acf35a61296cf105509fef64"
 dependencies = [
  "proc-macro2",
  "quote",
- "syn 3.0.11",
+ "syn 3.0.12",
 ]
 
 [[package]]
@@ -2458,7 +2457,7 @@ dependencies = [
  "rkyv",
  "serde",
  "serde_json",
- "thiserror 2.0.24",
+ "thiserror 2.0.27",
  "unicode-normalization",
  "unicode-properties",
  "unicode_names2",
@@ -2481,19 +2480,8 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
-name = "visibility"
-version = "0.1.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d674d135b4a8c1d7e813e2f8d1c9a58308aee4a680323066025e53132218bd91"
-dependencies = [
- "proc-macro2",
- "quote",
- "syn 2.0.119",
-]
-
-[[package]]
 name = "voxr"
-version = "0.15.0"
+version = "0.16.0"
 dependencies = [
  "biquad",
  "boostr",
@@ -2511,7 +2499,7 @@ dependencies = [
  "splintr",
  "symphonia",
  "tempfile",
- "thiserror 2.0.24",
+ "thiserror 2.0.27",
  "tracing",
  "unicode-general-category",
  "unicode-normalization",
@@ -2521,14 +2509,14 @@ dependencies = [
 
 [[package]]
 name = "voxr-codec"
-version = "0.15.0"
+version = "0.16.0"
 dependencies = [
  "opus-rs",
 ]
 
 [[package]]
 name = "voxr-narrate"
-version = "0.15.0"
+version = "0.16.0"
 dependencies = [
  "biquad",
  "boostr",
@@ -2538,7 +2526,7 @@ dependencies = [
  "serde_json",
  "sha1",
  "tempfile",
- "thiserror 2.0.24",
+ "thiserror 2.0.27",
  "unicode-normalization",
  "voxr",
 ]
@@ -2599,7 +2587,7 @@ dependencies = [
  "bumpalo",
  "proc-macro2",
  "quote",
- "syn 3.0.11",
+ "syn 3.0.12",
  "wasm-bindgen-shared",
 ]
 
@@ -2688,7 +2676,7 @@ dependencies = [
  "rustc-hash 1.1.0",
  "scopeguard",
  "smallvec",
- "thiserror 2.0.24",
+ "thiserror 2.0.27",
  "wgpu-core-deps-apple",
  "wgpu-core-deps-emscripten",
  "wgpu-core-deps-linux-android-bsd",
@@ -2777,7 +2765,7 @@ dependencies = [
  "scopeguard",
  "smallvec",
  "static_assertions",
- "thiserror 2.0.24",
+ "thiserror 2.0.27",
  "wasm-bindgen",
  "wayland-sys",
  "web-sys",

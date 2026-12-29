@@ -6,7 +6,7 @@ Each release must have a non-empty section here before it can be tagged — `.gi
 
 ## [Unreleased]
 
-## [0.16.0] - 2026-12-28
+## [0.16.0] - 2026-12-29
 
 ### Breaking
 
