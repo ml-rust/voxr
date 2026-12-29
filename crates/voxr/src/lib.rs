@@ -80,8 +80,9 @@ pub use corpus::{
 };
 #[cfg(feature = "decode")]
 pub use decode::{
-    AudioPacketCodec, AudioPacketConfig, AudioPacketDecoder, DecodedAudioPacket, decode_audio,
-    decode_audio_file_mono_at, decode_audio_like_ffmpeg, decode_audio_mono_at, extension_hint,
+    AudioPacketCodec, AudioPacketConfig, AudioPacketDecoder, AudioReader, AudioReaderOptions,
+    DecodedAudioPacket, decode_audio, decode_audio_file_mono_at, decode_audio_like_ffmpeg,
+    decode_audio_mono_at, extension_hint,
 };
 pub use eval::{
     ErrorRate, align, by_group, canonical_character_error_rate, canonical_word_error_rate,

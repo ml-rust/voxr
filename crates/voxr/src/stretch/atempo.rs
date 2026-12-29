@@ -167,7 +167,7 @@ fn packet_frames(rate: u32) -> usize {
     frames
 }
 
-fn validate(len: usize, channels: u16, rate: u32, tempo: f64) -> Result<()> {
+pub(super) fn validate(len: usize, channels: u16, rate: u32, tempo: f64) -> Result<()> {
     if !(MIN_TEMPO..=MAX_TEMPO).contains(&tempo) {
         return Err(Error::InvalidArgument {
             arg: "tempo",

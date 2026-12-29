@@ -16,6 +16,8 @@
 //! that dependence shows in the output. [`super::atempo`] therefore replays
 //! the input packet and output buffer sizes of an ffmpeg run.
 
+use std::borrow::Cow;
+
 use numr::dtype::Complex128;
 
 use super::correlate::Correlator;
@@ -69,9 +71,16 @@ pub(super) enum Stop {
     OutputFull,
 }
 
-/// WSOLA state over one interleaved input buffer.
-pub(super) struct Wsola<'a, S> {
-    input: &'a [S],
+/// The interleaved input: all of it, or a window that moves with a live signal.
+struct Input<'a, S: Clone> {
+    samples: Cow<'a, [S]>,
+    /// Frame of the signal that `samples` starts at.
+    first: usize,
+}
+
+/// WSOLA state over one interleaved input.
+pub(super) struct Wsola<'a, S: Clone> {
+    input: Input<'a, S>,
     channels: usize,
     /// Frames the caller has offered.
     offered: usize,
@@ -119,7 +128,10 @@ impl<'a, S: PcmSample> Wsola<'a, S> {
             .map(|i| (0.5 * (1.0 - (std::f64::consts::TAU * i as f64 / span).cos())) as f32)
             .collect();
         Self {
-            input,
+            input: Input {
+                samples: Cow::Borrowed(input),
+                first: 0,
+            },
             channels,
             offered: 0,
             taken: 0,
@@ -153,7 +165,43 @@ impl<'a, S: PcmSample> Wsola<'a, S> {
 
     /// Makes the first `frames` input frames available.
     pub(super) fn offer(&mut self, frames: usize) {
-        self.offered = frames.min(self.input.len() / self.channels);
+        self.offered = frames.min(self.input.first + self.input.samples.len() / self.channels);
+    }
+
+    /// Adds `samples` to the input and makes them available. Drops input that
+    /// no segment reads again.
+    pub(super) fn append(&mut self, samples: &[S]) {
+        // Alignment moves a segment back by at most one segment length.
+        let keep_from = self.cur.input_at - 2 * self.seg as i64;
+        let held = self.input.samples.len() / self.channels;
+        let done = usize::try_from(keep_from)
+            .unwrap_or(0)
+            .saturating_sub(self.input.first)
+            .min(held);
+        let input = self.input.samples.to_mut();
+        // Moving the rest costs as much as the input held, so wait for a batch.
+        if done >= 4 * self.seg {
+            input.drain(..done * self.channels);
+            self.input.first += done;
+        }
+        input.extend_from_slice(samples);
+        self.offer(usize::MAX);
+    }
+
+    /// Frames of input taken in so far.
+    pub(super) fn offered(&self) -> usize {
+        self.offered
+    }
+
+    /// Frames of input held in memory.
+    #[cfg(test)]
+    pub(super) fn held_frames(&self) -> usize {
+        self.input.samples.len() / self.channels
+    }
+
+    /// Moves the output written since the last call to the end of `out`.
+    pub(super) fn take_output(&mut self, out: &mut Vec<S>) {
+        out.append(&mut self.out);
     }
 
     /// True while offered input remains untaken.
@@ -176,11 +224,14 @@ impl<'a, S: PcmSample> Wsola<'a, S> {
         for frame in 0..self.seg {
             let at = self.cur.input_at + frame as i64;
             let dst = &mut self.cur.samples[frame * ch..(frame + 1) * ch];
-            if frame < self.cur.len && at >= 0 {
-                let src = at as usize * ch;
-                dst.copy_from_slice(&self.input[src..src + ch]);
-            } else {
-                dst.fill(S::default());
+            let src = usize::try_from(at)
+                .ok()
+                .filter(|_| frame < self.cur.len)
+                .and_then(|at| at.checked_sub(self.input.first))
+                .and_then(|at| self.input.samples.get(at * ch..(at + 1) * ch));
+            match src {
+                Some(src) => dst.copy_from_slice(src),
+                None => dst.fill(S::default()),
             }
         }
         if !with_spectrum {

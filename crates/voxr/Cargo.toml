@@ -229,6 +229,10 @@ features = [
 # entries a featureless `cargo check --all-targets` fails on the import
 # rather than skipping the target.
 [[test]]
+name = "audio_reader"
+required-features = ["decode"]
+
+[[test]]
 name = "decode_ffmpeg_parity"
 required-features = ["decode"]
 

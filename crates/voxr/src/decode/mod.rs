@@ -4,6 +4,9 @@
 //! G.722 (`.g722`), and G.729 (`.g729`) when their `codec-*` features are
 //! enabled. Each container file decodes as ffmpeg decodes it: encoder
 //! priming and padding trimmed.
+//!
+//! [`AudioReader`] reads the container files piece by piece and seeks in them,
+//! for players and long recordings.
 
 mod api;
 mod cut_short;
@@ -11,6 +14,8 @@ mod frames;
 mod layout;
 mod opus;
 mod packet;
+mod part;
+mod reader;
 mod stream;
 mod telephony;
 mod trims;
@@ -20,3 +25,4 @@ pub use api::{
     extension_hint,
 };
 pub use packet::{AudioPacketCodec, AudioPacketConfig, AudioPacketDecoder, DecodedAudioPacket};
+pub use reader::{AudioReader, AudioReaderOptions};

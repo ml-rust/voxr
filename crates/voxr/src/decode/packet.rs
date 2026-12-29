@@ -21,7 +21,7 @@ use crate::wav::decode::scale;
 use super::frames::{IntScale, push_frame};
 use super::layout::ffmpeg_layout;
 use super::opus::pre_skip;
-use super::stream::{SBR_CORE_MAX, codecs, symphonia_error};
+use super::stream::{SBR_CORE_MAX, codecs, refuse_wide_flac, symphonia_error};
 
 /// Codec carried by packets fed to [`AudioPacketDecoder`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -233,6 +233,7 @@ impl AudioPacketDecoder {
         let decoder = codecs()
             .make_audio_decoder(&params, &AudioDecoderOptions::default().gapless(false))
             .map_err(|e| symphonia_error("creating packet audio decoder", e))?;
+        refuse_wide_flac(decoder.codec_params())?;
 
         Ok(Self {
             backend: DecoderBackend::Compressed {
@@ -420,6 +421,27 @@ mod tests {
         h.extend_from_slice(&48_000u32.to_le_bytes());
         h.extend_from_slice(&[0, 0, 0]);
         h
+    }
+
+    #[test]
+    fn flac_with_32_bits_and_two_channels_is_refused() {
+        let decoder = |channels: u16, bits: u32| {
+            // Blocks of 4096 frames, then 20 bits of rate, 3 of channels, 5 of depth.
+            let mut info = vec![0x10, 0, 0x10, 0, 0, 0, 0, 0, 0, 0];
+            let packed = 48_000 << 12 | u32::from(channels - 1) << 9 | (bits - 1) << 4;
+            info.extend_from_slice(&packed.to_be_bytes());
+            info.resize(34, 0);
+            AudioPacketDecoder::new(AudioPacketConfig {
+                codec: AudioPacketCodec::Flac,
+                sample_rate: 48_000,
+                channels,
+                channel_layout: None,
+                extradata: info,
+            })
+        };
+        assert!(matches!(decoder(2, 32), Err(Error::Unsupported { .. })));
+        assert!(decoder(1, 32).is_ok());
+        assert!(decoder(2, 24).is_ok());
     }
 
     #[test]

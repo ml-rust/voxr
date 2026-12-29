@@ -13,7 +13,7 @@ mod sealed {
 /// truncates toward zero and saturates at the type's range, `f32` keeps the
 /// float. And when channels compete for the alignment signal, each sample's
 /// magnitude counts up to [`PcmSample::CEILING`] only.
-pub trait PcmSample: Copy + Default + sealed::Sealed {
+pub trait PcmSample: Copy + Default + sealed::Sealed + 'static {
     /// Largest magnitude a sample counts with when the loudest channel is
     /// picked for alignment: `1.0` for `f32`, `32767.0` for `i16`.
     const CEILING: f32;

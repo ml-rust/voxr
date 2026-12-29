@@ -33,6 +33,7 @@ type SndPcmSetParamsFn =
     unsafe extern "C" fn(*mut SndPcm, c_int, c_int, c_uint, c_uint, c_int, c_uint) -> c_int;
 type SndPcmWriteiFn = unsafe extern "C" fn(*mut SndPcm, *const c_void, c_ulong) -> c_long;
 type SndPcmRecoverFn = unsafe extern "C" fn(*mut SndPcm, c_int, c_int) -> c_int;
+type SndPcmDelayFn = unsafe extern "C" fn(*mut SndPcm, *mut c_long) -> c_int;
 type SndPcmDropFn = unsafe extern "C" fn(*mut SndPcm) -> c_int;
 type SndPcmCloseFn = unsafe extern "C" fn(*mut SndPcm) -> c_int;
 
@@ -41,6 +42,7 @@ struct AlsaApi {
     snd_pcm_set_params: SndPcmSetParamsFn,
     snd_pcm_writei: SndPcmWriteiFn,
     snd_pcm_recover: SndPcmRecoverFn,
+    snd_pcm_delay: SndPcmDelayFn,
     snd_pcm_drop: SndPcmDropFn,
     snd_pcm_close: SndPcmCloseFn,
     // Keep the loaded shared library last so symbols remain valid until every
@@ -83,6 +85,13 @@ impl AlsaApi {
             .map_err(|err| Error::Unsupported {
                 reason: format!("missing symbol snd_pcm_recover in {ALSA_LIBRARY_NAME}: {err}"),
             })?;
+        // SAFETY: Signature matches `snd_pcm_delay` in `alsa/pcm.h`.
+        let snd_pcm_delay =
+            *unsafe { lib.get::<SndPcmDelayFn>(b"snd_pcm_delay\0") }.map_err(|err| {
+                Error::Unsupported {
+                    reason: format!("missing symbol snd_pcm_delay in {ALSA_LIBRARY_NAME}: {err}"),
+                }
+            })?;
         // SAFETY: Signature matches `snd_pcm_drop` in `alsa/pcm.h`.
         let snd_pcm_drop =
             *unsafe { lib.get::<SndPcmDropFn>(b"snd_pcm_drop\0") }.map_err(|err| {
@@ -103,6 +112,7 @@ impl AlsaApi {
             snd_pcm_set_params,
             snd_pcm_writei,
             snd_pcm_recover,
+            snd_pcm_delay,
             snd_pcm_drop,
             snd_pcm_close,
             _lib: lib,
@@ -256,6 +266,15 @@ impl AudioOutSink for AlsaSink {
         }
 
         Ok(frames_written)
+    }
+
+    fn delay_frames(&mut self) -> Option<usize> {
+        let mut delay: c_long = 0;
+        // SAFETY: `self.pcm` is an open playback handle and `delay` is a valid
+        // out-pointer.
+        let rc = unsafe { (self.api.snd_pcm_delay)(self.pcm, &mut delay) };
+        // ALSA gives a negative delay after an underrun.
+        (rc >= 0).then(|| usize::try_from(delay).unwrap_or(0))
     }
 
     fn backend_kind(&self) -> AudioOutBackendKind {

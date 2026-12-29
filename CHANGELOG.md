@@ -6,6 +6,17 @@ Each release must have a non-empty section here before it can be tagged — `.gi
 
 ## [Unreleased]
 
+### Added
+
+- Audio files can now be read piece by piece with exact seeking, so players and long recordings no longer need the whole file in memory.
+- Sample-rate conversion now works on live interleaved audio between any two rates, 44.1 kHz included, with the same output as whole-file conversion.
+- Tempo change now works on live audio from quarter speed to four times the speed, without changing the pitch.
+- Sound output on Linux now reports the real playback delay, so video can stay in time with Bluetooth headphones.
+
+### Fixed
+
+- 32-bit stereo FLAC now gives an error. It decoded to noise before.
+
 ## [0.16.0] - 2026-12-29
 
 ### Breaking

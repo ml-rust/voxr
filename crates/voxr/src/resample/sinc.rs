@@ -70,7 +70,7 @@ const ROLLOFF: f32 = 0.95;
 const OVERSAMPLING: usize = 128;
 
 /// Input frames rubato processes per call.
-const CHUNK_FRAMES: usize = 1024;
+pub(super) const CHUNK_FRAMES: usize = 1024;
 
 /// Largest filter table [`resample`] builds, in taps: rubato's table holds
 /// `sinc_len * OVERSAMPLING` of them, so this bounds `taps_per_phase`.
@@ -161,6 +161,79 @@ fn best_lead(early: f64, from_rate: u32, to_rate: u32) -> usize {
         .unwrap_or(first)
 }
 
+/// A voxr error for a rubato call that failed on checked inputs.
+pub(super) fn rubato_error(
+    what: &str,
+    sinc_len: usize,
+    from_rate: u32,
+    to_rate: u32,
+    err: &dyn std::fmt::Display,
+) -> Error {
+    Error::DataError {
+        reason: format!(
+            "rubato failed to {what} at {from_rate} Hz to {to_rate} Hz with a \
+             {sinc_len}-sample sinc: {err}; the inputs passed every check, so report this \
+             as a voxr bug"
+        ),
+    }
+}
+
+/// rubato's sinc resampler for one rate pair, and the frames that line its
+/// output up with the input.
+pub(super) struct Converter {
+    pub(super) resampler: Async<f32>,
+    pub(super) sinc_len: usize,
+    /// Zero frames to feed before the input.
+    pub(super) lead: usize,
+    /// Output frames to drop on top of rubato's own `output_delay`.
+    pub(super) skip: usize,
+    /// Zero frames to feed after the input, at least.
+    pub(super) tail: usize,
+}
+
+impl Converter {
+    pub(super) fn new(
+        from_rate: u32,
+        to_rate: u32,
+        taps_per_phase: usize,
+        channels: usize,
+    ) -> Result<Self> {
+        let sinc_len = sinc_len(taps_per_phase, from_rate, to_rate)?;
+        let params = SincInterpolationParameters::new(sinc_len, WINDOW)
+            .f_cutoff(ROLLOFF.min(calculate_cutoff(sinc_len, WINDOW)))
+            .oversampling_factor(OVERSAMPLING)
+            .interpolation(SincInterpolationType::Cubic);
+        let ratio = to_rate as f64 / from_rate as f64;
+        let resampler = Async::<f32>::new_sinc(
+            ratio,
+            1.0,
+            &params,
+            CHUNK_FRAMES,
+            channels,
+            FixedAsync::Input,
+        )
+        .map_err(|e| rubato_error("build the resampler", sinc_len, from_rate, to_rate, &e))?;
+        // rubato trims `floor(points * ratio / 2)` output frames, more than the
+        // filter's true delay (see the module docs), so its output runs early by
+        // `early` frames. Zeros before the input give back `lead * ratio` frames,
+        // and trimming `skip` of them leaves the rest of that error under half a
+        // frame. Zeros after the input keep the output long enough.
+        let points = sinc_len.next_multiple_of(8) as f64;
+        let delay = points * ratio / 2.0 - 1.0 - ratio / OVERSAMPLING as f64;
+        let early = resampler.output_delay() as f64 - delay;
+        let lead = best_lead(early, from_rate, to_rate);
+        let skip = (lead as f64 * ratio - early).round().max(0.0) as usize;
+        let tail = (2.0 / ratio).ceil() as usize + 1;
+        Ok(Self {
+            resampler,
+            sinc_len,
+            lead,
+            skip,
+            tail,
+        })
+    }
+}
+
 /// Resample mono f32 samples from `from_rate` to `to_rate`.
 ///
 /// Uses [`DEFAULT_TAPS_PER_PHASE`]; see [`resample_with_taps`] for the rest of
@@ -211,35 +284,16 @@ pub fn resample_with_taps(
         return Ok(Vec::new());
     }
     check_ratio(from_rate, to_rate)?;
-    let sinc_len = sinc_len(taps_per_phase, from_rate, to_rate)?;
-
-    let failed = |what: &str, err: &dyn std::fmt::Display| Error::DataError {
-        reason: format!(
-            "rubato failed to {what} for {} samples at {from_rate} Hz to {to_rate} Hz \
-             with a {sinc_len}-sample sinc: {err}; the inputs passed every check, so \
-             report this as a voxr bug",
-            samples.len()
-        ),
+    let Converter {
+        mut resampler,
+        sinc_len,
+        lead,
+        skip,
+        tail,
+    } = Converter::new(from_rate, to_rate, taps_per_phase, 1)?;
+    let failed = |what: &str, err: &dyn std::fmt::Display| {
+        rubato_error(what, sinc_len, from_rate, to_rate, err)
     };
-    let params = SincInterpolationParameters::new(sinc_len, WINDOW)
-        .f_cutoff(ROLLOFF.min(calculate_cutoff(sinc_len, WINDOW)))
-        .oversampling_factor(OVERSAMPLING)
-        .interpolation(SincInterpolationType::Cubic);
-    let ratio = to_rate as f64 / from_rate as f64;
-    let mut resampler =
-        Async::<f32>::new_sinc(ratio, 1.0, &params, CHUNK_FRAMES, 1, FixedAsync::Input)
-            .map_err(|e| failed("build the resampler", &e))?;
-    // rubato trims `floor(points * ratio / 2)` output frames, more than the
-    // filter's true delay (see the module docs), so its output runs early by
-    // `early` frames. Zeros before the input give back `lead * ratio` frames,
-    // and trimming `skip` of them leaves the rest of that error under half a
-    // frame. Zeros after the input keep the output long enough.
-    let points = sinc_len.next_multiple_of(8) as f64;
-    let delay = points * ratio / 2.0 - 1.0 - ratio / OVERSAMPLING as f64;
-    let early = resampler.output_delay() as f64 - delay;
-    let lead = best_lead(early, from_rate, to_rate);
-    let skip = (lead as f64 * ratio - early).round().max(0.0) as usize;
-    let tail = (2.0 / ratio).ceil() as usize + 1;
     let mut padded = vec![0.0f32; lead];
     padded.extend_from_slice(samples);
     padded.resize(lead + samples.len() + tail, 0.0);

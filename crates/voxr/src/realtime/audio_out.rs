@@ -162,6 +162,13 @@ pub trait AudioOutSink {
     /// accepted by the sink.
     fn write_interleaved_f32(&mut self, samples: &[f32]) -> Result<usize>;
 
+    /// Frames written so far that the listener has not heard yet, with the
+    /// delay of the sound server and the device. `None` when the sink does not
+    /// know.
+    fn delay_frames(&mut self) -> Option<usize> {
+        None
+    }
+
     /// Backend kind implemented by this sink.
     fn backend_kind(&self) -> AudioOutBackendKind;
 
