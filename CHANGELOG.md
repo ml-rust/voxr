@@ -10,12 +10,12 @@ Each release must have a non-empty section here before it can be tagged — `.gi
 
 ### Breaking
 
-- This release now requires numr 3.0 and boostr 0.17.
 - The root error types across all three crates are now marked non-exhaustive so callers must include a wildcard arm when matching them.
 - AMR-NB encoding and decoding now conform to the standard bitstream layout and scaling, so files written by earlier releases will not decode accurately with this version.
 
 ### Changed
 
+- This release now requires numr 3.0 and boostr 0.17.
 - Updated resampling dependency and release automation actions to newer versions.
 
 ### Fixed
