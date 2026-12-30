@@ -161,3 +161,59 @@ fn ffmpeg_decode_parity_webm_mkv_mp4() {
         }
     }
 }
+
+/// A file in memory that counts the bytes read from it.
+struct Counted {
+    file: std::io::Cursor<Vec<u8>>,
+    read: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl std::io::Read for Counted {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let n = self.file.read(buf)?;
+        self.read.fetch_add(n, std::sync::atomic::Ordering::Relaxed);
+        Ok(n)
+    }
+}
+
+impl std::io::Seek for Counted {
+    fn seek(&mut self, pos: std::io::SeekFrom) -> std::io::Result<u64> {
+        self.file.seek(pos)
+    }
+}
+
+#[test]
+fn a_reader_stops_where_an_mp4_edit_ends_before_its_track() {
+    // One minute of audio, of which the edit plays the first second.
+    let pcm = sine_interleaved(440.0, 48_000, 48_000 * 60, 1);
+    let mut file = encode_mp4_opus(&pcm, 48_000, 1, OpusFileOptions::default()).expect("encode");
+    let elst = file
+        .windows(4)
+        .position(|w| w == b"elst")
+        .expect("an edit list");
+    // The kind, version 0 with its flags, and the count come before the duration.
+    assert_eq!(file[elst + 4..elst + 12], [0, 0, 0, 0, 0, 0, 0, 1]);
+    file[elst + 12..elst + 16].copy_from_slice(&48_000u32.to_be_bytes());
+    let size = file.len();
+    let whole = decode_audio(&file, Some("mp4")).expect("decode").samples;
+    assert_eq!(whole.len(), 48_000);
+
+    let read = std::sync::Arc::default();
+    let source = Counted {
+        file: std::io::Cursor::new(file),
+        read: std::sync::Arc::clone(&read),
+    };
+    let mut reader =
+        voxr::AudioReader::open(source, voxr::AudioReaderOptions::default()).expect("open");
+    let opened = read.load(std::sync::atomic::Ordering::Relaxed);
+    let mut samples = Vec::new();
+    while reader.read(&mut samples).expect("read") > 0 {}
+    assert!(samples == whole, "the pieces differ");
+    let played = read.load(std::sync::atomic::Ordering::Relaxed) - opened;
+    assert!(played < size / 4, "read {played} of {size} bytes");
+
+    // Inside the track, past the end of the edit.
+    reader.seek(1_000_000).expect("seek past the end");
+    assert_eq!(reader.position(), 48_000);
+    assert_eq!(reader.measure().expect("measure"), 48_000);
+}

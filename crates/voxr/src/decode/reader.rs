@@ -227,7 +227,7 @@ impl<'a> AudioReader<'a> {
             if frames > 0 {
                 return Ok(frames);
             }
-            if !self.ended {
+            if !self.ended && !self.edit_over() {
                 self.decode_packet()?;
             } else if self.another {
                 self.next_part()?;
@@ -257,7 +257,7 @@ impl<'a> AudioReader<'a> {
                 self.drop_played();
                 continue;
             }
-            if !self.ended {
+            if !self.ended && !self.edit_over() {
                 self.decode_packet()?;
             } else if self.another {
                 self.next_part()?;
@@ -277,7 +277,7 @@ impl<'a> AudioReader<'a> {
         let Some(target) = usize::try_from(frame)
             .ok()
             .and_then(|frame| frame.checked_add(window.skip))
-            .filter(|_| self.base == 0)
+            .filter(|_| self.base == 0 && window.keep.is_none_or(|keep| frame < keep as u64))
         else {
             return false;
         };
@@ -418,6 +418,15 @@ impl<'a> AudioReader<'a> {
                 Ok(None)
             }
         }
+    }
+
+    /// Whether an MP4 edit ends in the audio decoded so far. The track can go on
+    /// after it, but none of that plays.
+    fn edit_over(&self) -> bool {
+        let window = self.part.window();
+        window.keep.is_some_and(|keep| {
+            self.held_at + self.held_frames() >= window.skip.saturating_add(keep)
+        })
     }
 
     fn held_frames(&self) -> usize {
