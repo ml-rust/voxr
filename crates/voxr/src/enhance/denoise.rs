@@ -207,7 +207,11 @@ fn run(samples: &[f32], noise_clip: Option<&[f32]>, opts: DenoiseOptions) -> Res
         })
     };
 
-    let signal = analyze(samples)?;
+    // The inverse transform gives whole hops only. Rounding the input up to one
+    // keeps its last samples.
+    let mut whole_hops = samples.to_vec();
+    whole_hops.resize(samples.len().next_multiple_of(opts.hop_length), 0.0);
+    let signal = analyze(&whole_hops)?;
     let (f_bins, t_frames) = (signal.f_bins, signal.t_frames);
 
     let noise = match noise_clip {
@@ -217,7 +221,15 @@ fn run(samples: &[f32], noise_clip: Option<&[f32]>, opts: DenoiseOptions) -> Res
             let all: Vec<usize> = (0..n.t_frames).collect();
             mean_spectrum(&n.mag, n.f_bins, n.t_frames, &all)
         }
-        None => match quiet_frame_profile(&signal.mag, f_bins, t_frames, &opts) {
+        // Only the frames of the input itself. The one the rounding added is
+        // mostly zeros, and would pass for a pause.
+        None => match quiet_frame_profile(
+            &signal.mag,
+            f_bins,
+            t_frames,
+            samples.len() / opts.hop_length + 1,
+            &opts,
+        ) {
             Some(profile) => profile,
             // No pause in the take: no floor can be measured, and gating
             // against the signal itself would remove the voice.
@@ -246,9 +258,8 @@ fn run(samples: &[f32], noise_clip: Option<&[f32]>, opts: DenoiseOptions) -> Res
         },
     )?;
 
-    // Center padding returns `(T_frames - 1) * hop` samples, which is within
-    // one hop of the input length. Pad or trim so callers get back exactly
-    // what they handed in and can zip the result against the original.
+    // Trim what the rounding added, so callers can zip the result against the
+    // original.
     let mut out: Vec<f32> = back.to_vec();
     out.resize(samples.len(), 0.0);
     Ok(out)
@@ -284,15 +295,17 @@ fn mean_spectrum(mag: &[f32], f_bins: usize, t_frames: usize, frames: &[usize]) 
     out
 }
 
-/// Noise profile taken from the quietest frames, or `None` when the take has
-/// no pause in it.
+/// Noise profile taken from the quietest of the first `measured` frames, or
+/// `None` when the take has no pause in it.
 fn quiet_frame_profile(
     mag: &[f32],
     f_bins: usize,
     t_frames: usize,
+    measured: usize,
     opts: &DenoiseOptions,
 ) -> Option<Vec<f32>> {
-    let mut energy: Vec<(f64, usize)> = (0..t_frames)
+    let measured = measured.min(t_frames);
+    let mut energy: Vec<(f64, usize)> = (0..measured)
         .map(|t| {
             let e: f64 = (0..f_bins)
                 .map(|k| {
@@ -305,7 +318,7 @@ fn quiet_frame_profile(
         .collect();
     energy.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
 
-    let take = ((t_frames as f64 * opts.noise_frame_fraction) as usize).clamp(1, t_frames);
+    let take = ((measured as f64 * opts.noise_frame_fraction) as usize).clamp(1, measured);
     let quiet_mean: f64 = energy[..take].iter().map(|e| e.0).sum::<f64>() / take as f64;
     // Compared against the LOUD frames, not the median. In a take that is
     // mostly silence — a single sentence with the recorder left running, which
@@ -313,7 +326,7 @@ fn quiet_frame_profile(
     // median comparison reads a perfectly gateable recording as pause-free. In
     // such a take the quiet frames sit barely below the median and far below
     // the 90th percentile.
-    let loud = energy[((t_frames as f64 * 0.9) as usize).min(t_frames - 1)].0;
+    let loud = energy[((measured as f64 * 0.9) as usize).min(measured - 1)].0;
 
     // A pause is only a pause if it is meaningfully quieter than the speech.
     if quiet_mean <= 0.0 || loud <= 0.0 {

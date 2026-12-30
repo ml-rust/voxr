@@ -244,6 +244,46 @@ fn the_gain_floor_bounds_how_far_anything_is_pushed_down() {
 }
 
 #[test]
+fn a_recording_that_ends_in_voice_keeps_its_last_samples() {
+    // A pause to measure the noise from, then voice to the very end, one sample
+    // short of a whole hop.
+    let n = RATE as usize / 256 * 256 + 255;
+    let mut input = hiss(n, 0.001, 7);
+    for (i, s) in input.iter_mut().enumerate().skip(n / 2) {
+        *s += voiced(i, 0.3);
+    }
+
+    let out = denoise(&input, DenoiseOptions::default()).unwrap();
+    assert_eq!(out.len(), n);
+    let (kept, was) = (rms_db(&out[n - 255..]), rms_db(&input[n - 255..]));
+    assert!(
+        (kept - was).abs() < 1.0,
+        "the end is at {kept:.1} dB, was {was:.1} dB"
+    );
+}
+
+#[test]
+fn a_short_take_without_a_pause_comes_back_untouched() {
+    // One sample past a whole hop.
+    let input: Vec<f32> = (0..17 * 256 + 1).map(|i| voiced(i, 0.3)).collect();
+    let out = denoise(&input, DenoiseOptions::default()).unwrap();
+    assert_eq!(out, input);
+}
+
+#[test]
+fn an_odd_transform_size_keeps_the_length() {
+    let mut input = hiss(RATE as usize, 0.001, 7);
+    for (i, s) in input.iter_mut().enumerate().skip(RATE as usize / 2) {
+        *s += voiced(i, 0.3);
+    }
+    let opts = DenoiseOptions {
+        n_fft: 1025,
+        ..DenoiseOptions::default()
+    };
+    assert_eq!(denoise(&input, opts).unwrap().len(), input.len());
+}
+
+#[test]
 fn input_shorter_than_one_frame_comes_back_untouched() {
     let short: Vec<f32> = (0..256).map(|i| voiced(i, 0.3)).collect();
     let out = denoise(&short, DenoiseOptions::default()).unwrap();
