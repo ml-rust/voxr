@@ -13,6 +13,8 @@ pub struct AudioHardwareClock {
     samples_played: AtomicU64,
     sample_rate: u32,
     playing: AtomicBool,
+    /// Whether [`set_playing`](Self::set_playing) was ever called.
+    controlled: AtomicBool,
     rate_q16: AtomicU32,
     base_pts_us: AtomicI64,
 }
@@ -33,6 +35,7 @@ impl AudioHardwareClock {
             samples_played: AtomicU64::new(0),
             sample_rate,
             playing: AtomicBool::new(false),
+            controlled: AtomicBool::new(false),
             rate_q16: AtomicU32::new(Q16_ONE),
             base_pts_us: AtomicI64::new(0),
         })
@@ -61,6 +64,14 @@ impl AudioHardwareClock {
     /// Set whether the clock advances on [`advance`](Self::advance).
     pub fn set_playing(&self, playing: bool) {
         self.playing.store(playing, Ordering::Release);
+        self.controlled.store(true, Ordering::Release);
+    }
+
+    /// Whether a caller paused the clock. A new clock does not advance either,
+    /// but nobody has paused it.
+    #[cfg(feature = "audio-out")]
+    pub(crate) fn is_paused_by_caller(&self) -> bool {
+        self.controlled.load(Ordering::Acquire) && !self.is_playing()
     }
 
     /// Returns `true` when the clock is currently playing.

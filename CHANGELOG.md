@@ -6,6 +6,10 @@ Each release must have a non-empty section here before it can be tagged — `.gi
 
 ## [Unreleased]
 
+### Fixed
+
+- `AudioPlaybackPump` holds queued audio while playback is paused. It used to play on, and the clock fell behind.
+
 ## [0.16.2] - 2027-01-01
 
 ### Fixed

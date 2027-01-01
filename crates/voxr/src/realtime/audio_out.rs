@@ -4,6 +4,7 @@
 //! [`AudioRingConsumer`] in fixed `buffer_frames` chunks, pads underruns with
 //! silence, writes interleaved `f32` PCM samples to an [`AudioOutSink`], and
 //! advances an [`AudioHardwareClock`] by the exact number of frames written.
+//! After `set_playing(false)` on the clock, queued samples stay in the ring.
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -349,6 +350,10 @@ impl AudioPlaybackPump {
                 let mut taken = chunk.len();
                 let mut last_read = 0usize;
                 while !stop_flag.load(Ordering::Acquire) {
+                    if clock.is_paused_by_caller() {
+                        thread::sleep(Duration::from_millis(1));
+                        continue;
+                    }
                     if taken == chunk.len() {
                         let read = consumer.pop_slice(&mut chunk);
                         last_read = read;
@@ -589,6 +594,58 @@ mod tests {
         assert!(pump.last_error().is_none());
         assert_eq!(capture.samples(), input);
         assert_eq!(pump.written_frames(), 128);
+    }
+
+    fn full_ring_pump(clock: &Arc<AudioHardwareClock>) -> (AudioPlaybackPump, MemoryAudioCapture) {
+        let config = AudioOutConfig {
+            sample_rate: 48_000,
+            channels: 2,
+            buffer_frames: 64,
+        };
+        let (mut tx, rx) = audio_ring(512).expect("create ring");
+        assert_eq!(tx.push_slice(&queued_samples()), 512);
+        let sink = MemoryAudioSink::new(config, 512).expect("create memory sink");
+        let capture = sink.capture();
+        let pump = AudioPlaybackPump::start(config, rx, Arc::clone(clock), Box::new(sink))
+            .expect("start pump");
+        (pump, capture)
+    }
+
+    fn queued_samples() -> Vec<f32> {
+        (0..512).map(|i| (i + 1) as f32).collect()
+    }
+
+    fn wait_for_frames(pump: &AudioPlaybackPump, frames: u64) {
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while pump.written_frames() < frames && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    #[test]
+    fn playback_pump_holds_queued_audio_while_paused() {
+        let clock = Arc::new(AudioHardwareClock::new(48_000).expect("create clock"));
+        clock.set_playing(true);
+        clock.set_playing(false);
+        let (mut pump, capture) = full_ring_pump(&clock);
+        thread::sleep(Duration::from_millis(20));
+        assert_eq!(pump.written_frames(), 0, "played while paused");
+
+        clock.set_playing(true);
+        wait_for_frames(&pump, 256);
+        pump.stop();
+        assert_eq!(capture.samples()[..512], queued_samples());
+        assert_eq!(clock.samples_played(), pump.written_frames());
+    }
+
+    #[test]
+    fn playback_pump_plays_queued_audio_when_the_clock_was_never_started() {
+        let clock = Arc::new(AudioHardwareClock::new(48_000).expect("create clock"));
+        let (mut pump, capture) = full_ring_pump(&clock);
+        wait_for_frames(&pump, 256);
+        pump.stop();
+        assert_eq!(capture.samples()[..512], queued_samples());
+        assert_eq!(clock.samples_played(), 0);
     }
 
     #[test]
