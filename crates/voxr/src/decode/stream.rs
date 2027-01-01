@@ -14,6 +14,7 @@
 //! (float, signed/unsigned integer, 8 through 32 bits) is converted to `f32` in
 //! [`push_frame`](super::frames) as each packet arrives, so the whole file is visited once.
 
+use std::ops::Range;
 use std::sync::OnceLock;
 
 use symphonia::core::codecs::CodecParameters;
@@ -144,7 +145,7 @@ pub(super) fn decode_stream(
 
     let mut whole: Option<WavData> = None;
     loop {
-        let (part, another) = decode_part(format.as_mut(), trims, int_scale)?;
+        let (part, another) = decode_part(format.as_mut(), trims.clone(), int_scale)?;
         if let Some(part) = part {
             if let Some(whole) = &mut whole {
                 let was = (whole.sample_rate, usize::from(whole.channels));
@@ -162,6 +163,39 @@ pub(super) fn decode_stream(
         }
     }
     whole.ok_or_else(|| bad("decoded audio is empty".to_string()))
+}
+
+/// The most often an edit list may play a track's media over. A small file
+/// can hold a long list, and each edit in it can play the whole track.
+const MAX_REPEATS: usize = 4;
+
+/// Keeps only the `parts` of `samples`, frame ranges of its `frames`, in the
+/// order given.
+fn keep_parts(
+    samples: &mut Vec<f32>,
+    channels: usize,
+    frames: usize,
+    parts: &[Range<usize>],
+) -> Result<()> {
+    if let [only] = parts {
+        samples.truncate(only.end * channels);
+        samples.drain(..only.start * channels);
+        return Ok(());
+    }
+    let total = parts
+        .iter()
+        .fold(0usize, |sum, part| sum.saturating_add(part.len()));
+    if total > frames.saturating_mul(MAX_REPEATS) {
+        return Err(unsupported(format!(
+            "the edit list plays {total} frames of a track of {frames}, more than {MAX_REPEATS} times over"
+        )));
+    }
+    let mut kept = Vec::with_capacity(total * channels);
+    for part in parts {
+        kept.extend_from_slice(&samples[part.start * channels..part.end * channels]);
+    }
+    *samples = kept;
+    Ok(())
 }
 
 /// A refusal of audio that changes its rate or channels from `was` to `is`.
@@ -193,11 +227,15 @@ fn decode_part(
         return Ok((None, another));
     };
     let frames = samples.len() / usize::from(channels);
-    let window = part.window();
-    let to = window.end(frames, true);
-    let from = window.skip.min(to);
-    samples.truncate(to * usize::from(channels));
-    samples.drain(..from * usize::from(channels));
+    let plays: Vec<Range<usize>> = part
+        .windows()
+        .iter()
+        .map(|window| {
+            let to = window.end(frames, true);
+            window.skip.min(to)..to
+        })
+        .collect();
+    keep_parts(&mut samples, usize::from(channels), frames, &plays)?;
 
     if samples.is_empty() {
         return Ok((None, another));

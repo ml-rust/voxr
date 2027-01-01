@@ -15,7 +15,7 @@ use super::stream::{
     SBR_CORE_MAX, bad, codecs, decodable, refuse_huge_packet, refuse_wide_flac, spec_change,
     symphonia_error, unsupported,
 };
-use super::trims::Trims;
+use super::trims::{Edit, Trims};
 use crate::error::Result;
 
 /// What [`Part::decode_next`] found.
@@ -45,6 +45,15 @@ pub(super) struct Window {
 }
 
 impl Window {
+    /// The frames that `edit` plays, at `rate`.
+    fn of_edit(edit: &Edit, rate: u32) -> Self {
+        Self {
+            skip: edit.skip_frames(rate),
+            keep: edit.keep_frames(rate),
+            padding: 0,
+        }
+    }
+
     /// End of the frames that play, when `frames` are decoded so far. Until
     /// the stream is `complete`, `padding` can still turn out to start here.
     pub(super) fn end(&self, frames: usize, complete: bool) -> usize {
@@ -68,6 +77,8 @@ pub(super) struct Part {
     pub(super) declared_frames: Option<u64>,
     decoder: Box<dyn AudioDecoder>,
     trims: Trims,
+    /// The MP4 edit that plays, when the track has any.
+    pub(super) edit: usize,
     int_scale: IntScale,
     /// Play the core of an AAC stream that can carry SBR.
     play_aac_core: bool,
@@ -127,9 +138,9 @@ impl Part {
         let opus = codec == CODEC_ID_OPUS;
         let pcm = decoder.codec_info().short_name.starts_with("pcm");
         // What ffmpeg drops: the encoder's priming at the start (Opus pre-skip,
-        // an MP3's LAME delay, an MP4 edit's media start, a Matroska codec delay), and its padding at
-        // the end (the demuxer's padding, a WebM's discard padding), or all
-        // past an MP4 edit's length. The demuxer's own per-packet trims are not
+        // an MP3's LAME delay, a Matroska codec delay), and its padding at the
+        // end (the demuxer's padding, a WebM's discard padding), or all that
+        // an MP4's edits leave out. The demuxer's own per-packet trims are not
         // read: they disagree across demuxers.
         let delay = if opus {
             pre_skip(&codec_params, track.delay)
@@ -147,6 +158,7 @@ impl Part {
             }),
             decoder,
             trims,
+            edit: 0,
             int_scale,
             play_aac_core,
             opus,
@@ -257,15 +269,12 @@ impl Part {
         }
     }
 
-    /// The frames that play, known after the first packet with audio.
+    /// The frames that play now: those of the present MP4 edit, else all but
+    /// priming and padding. Known after the first packet with audio.
     pub(super) fn window(&self) -> Window {
-        let rate = self.spec.map_or(0, |(rate, _)| rate);
-        if let Some(edit) = self.trims.edit {
-            return Window {
-                skip: edit.skip_frames(rate),
-                keep: edit.keep_frames(rate),
-                padding: 0,
-            };
+        let rate = self.rate();
+        if let Some(edit) = self.trims.edits.get(self.edit) {
+            return Window::of_edit(edit, rate);
         }
         let at_rate = |ns: u64| {
             usize::try_from((u128::from(ns) * u128::from(rate) + 500_000_000) / 1_000_000_000)
@@ -287,5 +296,71 @@ impl Part {
             keep: None,
             padding: self.padding.saturating_add(at_rate(mkv.discard_ns)),
         }
+    }
+
+    /// Whether an MP4 edit list says what plays.
+    pub(super) fn has_edits(&self) -> bool {
+        !self.trims.edits.is_empty()
+    }
+
+    /// Every window of the stream, in the order they play.
+    pub(super) fn windows(&self) -> Vec<Window> {
+        if self.has_edits() {
+            self.edit_windows().collect()
+        } else {
+            vec![self.window()]
+        }
+    }
+
+    /// Whether another MP4 edit plays after the present one.
+    pub(super) fn has_next_edit(&self) -> bool {
+        self.edit + 1 < self.trims.edits.len()
+    }
+
+    /// The MP4 edit that plays `frame`, and the frames that the edits before it
+    /// play. `None` when only decoding tells: an edit can go past the end of
+    /// the track, and then plays less than it says.
+    pub(super) fn edit_at(&self, frame: u64) -> Option<(usize, u64)> {
+        let mut before = 0;
+        for (index, window) in self.edit_windows().enumerate() {
+            let Some(keep) = window.keep.map(|keep| keep as u64) else {
+                return Some((index, before));
+            };
+            if frame - before < keep {
+                return Some((index, before));
+            }
+            if (window.skip as u64).saturating_add(keep) > self.declared_frames? {
+                return None;
+            }
+            before += keep;
+        }
+        None
+    }
+
+    /// Frames that the MP4 edits say they play. `None` without edits, and when
+    /// the last one plays to the end of a track of unknown length.
+    pub(super) fn edited_frames(&self) -> Option<u64> {
+        if !self.has_edits() {
+            return None;
+        }
+        self.edit_windows().try_fold(0, |sum: u64, window| {
+            let frames = match window.keep {
+                Some(keep) => keep as u64,
+                None => self.declared_frames?.saturating_sub(window.skip as u64),
+            };
+            Some(sum.saturating_add(frames))
+        })
+    }
+
+    fn edit_windows(&self) -> impl Iterator<Item = Window> {
+        let rate = self.rate();
+        self.trims
+            .edits
+            .iter()
+            .map(move |edit| Window::of_edit(edit, rate))
+    }
+
+    fn rate(&self) -> u32 {
+        self.spec.map_or(0, |(rate, _)| rate)
     }
 }

@@ -217,3 +217,193 @@ fn a_reader_stops_where_an_mp4_edit_ends_before_its_track() {
     assert_eq!(reader.position(), 48_000);
     assert_eq!(reader.measure().expect("measure"), 48_000);
 }
+
+/// A tone that rises all the time, so that every moment sounds different.
+fn rising(frames: usize) -> Vec<f32> {
+    (0..frames)
+        .map(|n| {
+            let t = n as f64 / 48_000.0;
+            (0.4 * (TAU * (200.0 * t + 150.0 * t * t)).sin()) as f32
+        })
+        .collect()
+}
+
+/// `file`, an MP4 with its `moov` last, playing `edits` instead of its own:
+/// pairs of a duration and a media start, at 48 kHz.
+fn with_edits(file: &[u8], edits: &[(u32, u32)]) -> Vec<u8> {
+    let at = |kind: &[u8; 4]| {
+        file.windows(4)
+            .position(|w| w == kind)
+            .unwrap_or_else(|| panic!("no {kind:?} box"))
+            - 4
+    };
+    let size = |start: usize| {
+        let bytes = file[start..start + 4].try_into().expect("four bytes");
+        u32::from_be_bytes(bytes) as usize
+    };
+    let elst = at(b"elst");
+    assert!(at(b"mdat") < at(b"moov"), "the sample offsets would move");
+
+    let mut body = Vec::new();
+    body.extend_from_slice(&(16 + 12 * edits.len() as u32).to_be_bytes());
+    body.extend_from_slice(b"elst");
+    body.extend_from_slice(&[0; 4]);
+    body.extend_from_slice(&(edits.len() as u32).to_be_bytes());
+    for (duration, start) in edits {
+        body.extend_from_slice(&duration.to_be_bytes());
+        body.extend_from_slice(&start.to_be_bytes());
+        body.extend_from_slice(&[0, 1, 0, 0]);
+    }
+
+    let old = size(elst);
+    let mut out = file.to_vec();
+    for kind in [b"moov", b"trak", b"edts"] {
+        let start = at(kind);
+        let grown = (size(start) + body.len() - old) as u32;
+        out[start..start + 4].copy_from_slice(&grown.to_be_bytes());
+    }
+    out.splice(elst..elst + old, body);
+    out
+}
+
+/// The rest of `reader`, and the largest difference from `want`.
+fn rest_against(reader: &mut voxr::AudioReader<'_>, want: &[f32]) -> f32 {
+    let mut got = Vec::new();
+    while reader.read(&mut got).expect("read") > 0 {}
+    assert_eq!(got.len(), want.len());
+    got.iter()
+        .zip(want)
+        .map(|(a, b)| (a - b).abs())
+        .fold(0.0, f32::max)
+}
+
+fn open_mp4(file: &[u8]) -> voxr::AudioReader<'_> {
+    voxr::AudioReader::open(
+        std::io::Cursor::new(file),
+        voxr::AudioReaderOptions::default(),
+    )
+    .expect("open")
+}
+
+#[test]
+fn an_mp4_with_its_middle_cut_out_plays_what_follows_the_cut() {
+    let pcm = rising(288_000);
+    let file = encode_mp4_opus(&pcm, 48_000, 1, OpusFileOptions::default()).expect("encode");
+    let whole = decode_audio(&with_edits(&file, &[(288_000, 0)]), Some("mp4"))
+        .expect("decode the whole track")
+        .samples;
+
+    let file = with_edits(&file, &[(72_000, 1_000), (96_000, 150_000)]);
+    let cut = decode_audio(&file, Some("mp4")).expect("decode").samples;
+    assert_eq!(cut.len(), 168_000);
+    assert!(cut[..72_000] == whole[1_000..73_000], "before the cut");
+    assert!(cut[72_000..] == whole[150_000..246_000], "after the cut");
+
+    let mut reader = open_mp4(&file);
+    assert_eq!(reader.frames(), Some(168_000));
+    assert_eq!(rest_against(&mut reader, &cut), 0.0);
+    for frame in [100_000, 30_000, 71_999, 72_000, 72_001, 167_000, 5] {
+        reader.seek(frame as u64).expect("seek");
+        assert_eq!(reader.position(), frame as u64);
+        let apart = rest_against(&mut reader, &cut[frame..]);
+        assert!(apart < 0.02, "{apart} apart after a seek to {frame}");
+    }
+    reader.seek(200_000).expect("seek past the end");
+    assert_eq!(reader.position(), 168_000);
+    reader.seek(5).expect("seek back");
+    assert_eq!(reader.measure().expect("measure"), 168_000);
+    assert_eq!(reader.position(), 5);
+}
+
+#[test]
+fn mp4_edits_play_in_their_own_order() {
+    let pcm = rising(288_000);
+    let file = encode_mp4_opus(&pcm, 48_000, 1, OpusFileOptions::default()).expect("encode");
+    let whole = decode_audio(&with_edits(&file, &[(288_000, 0)]), Some("mp4"))
+        .expect("decode the whole track")
+        .samples;
+
+    // Back by a jump, back to where only a restart gets, and a repeat.
+    let edits = [
+        (24_000, 200_000),
+        (24_000, 100_000),
+        (24_000, 1_000),
+        (500, 24_900),
+        (500, 24_900),
+    ];
+    let file = with_edits(&file, &edits);
+    let want: Vec<f32> = edits
+        .iter()
+        .flat_map(|&(frames, start)| &whole[start as usize..(start + frames) as usize])
+        .copied()
+        .collect();
+    let played = decode_audio(&file, Some("mp4")).expect("decode").samples;
+    assert!(played == want, "the edits differ");
+
+    let mut reader = open_mp4(&file);
+    let apart = rest_against(&mut reader, &want);
+    assert!(apart < 0.02, "{apart} apart");
+    for frame in [30_000, 60_000, 72_700, 10] {
+        reader.seek(frame as u64).expect("seek");
+        assert_eq!(reader.position(), frame as u64);
+        let apart = rest_against(&mut reader, &want[frame..]);
+        assert!(apart < 0.02, "{apart} apart after a seek to {frame}");
+    }
+}
+
+#[test]
+fn an_mp4_edit_past_the_end_of_its_track_plays_what_is_there() {
+    let pcm = rising(96_000);
+    let file = encode_mp4_opus(&pcm, 48_000, 1, OpusFileOptions::default()).expect("encode");
+    // The first edit says more than the track holds, and the second nothing of it.
+    let file = with_edits(
+        &file,
+        &[(96_000, 50_000), (1_000, 500_000), (24_000, 1_000)],
+    );
+    let played = decode_audio(&file, Some("mp4")).expect("decode").samples;
+    assert!(played.len() > 24_000 && played.len() < 96_000);
+
+    let mut reader = open_mp4(&file);
+    let apart = rest_against(&mut reader, &played);
+    assert!(apart < 0.02, "{apart} apart");
+    let frame = played.len() - 10_000;
+    reader.seek(frame as u64).expect("seek");
+    assert_eq!(reader.position(), frame as u64);
+    let apart = rest_against(&mut reader, &played[frame..]);
+    assert!(apart < 0.02, "{apart} apart after a seek");
+}
+
+#[test]
+fn an_mp4_edit_list_cannot_repeat_its_track_without_end() {
+    let pcm = sine_interleaved(440.0, 48_000, 48_000, 1);
+    let file = encode_mp4_opus(&pcm, 48_000, 1, OpusFileOptions::default()).expect("encode");
+    let file = with_edits(&file, &[(48_000, 0); 100]);
+    let error = decode_audio(&file, Some("mp4")).expect_err("100 times over");
+    assert!(error.to_string().contains("edit list"), "{error}");
+
+    // A reader opens the file again for each of these edits.
+    let mut reader = open_mp4(&file);
+    let mut out = Vec::new();
+    let error = loop {
+        match reader.read(&mut out) {
+            Ok(frames) => assert!(frames > 0, "played to the end"),
+            Err(error) => break error,
+        }
+    };
+    assert!(error.to_string().contains("edit list"), "{error}");
+    reader.read(&mut out).expect_err("the same place again");
+    reader.seek(10).expect("seek after the error");
+    assert!(reader.read(&mut out).expect("read after the seek") > 0);
+}
+
+#[test]
+fn a_reader_jumps_between_mp4_edits_that_are_far_apart() {
+    let pcm = rising(480_000);
+    let file = encode_mp4_opus(&pcm, 48_000, 1, OpusFileOptions::default()).expect("encode");
+    let edits = [(2_000, 20_000), (2_000, 450_000)].repeat(20);
+    let file = with_edits(&file, &edits);
+    let want = decode_audio(&file, Some("mp4")).expect("decode").samples;
+    assert_eq!(want.len(), 80_000);
+    let apart = rest_against(&mut open_mp4(&file), &want);
+    assert!(apart < 0.02, "{apart} apart");
+}

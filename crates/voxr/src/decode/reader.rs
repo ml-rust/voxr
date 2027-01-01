@@ -8,7 +8,7 @@ use symphonia::core::units::{TimeBase, Timestamp};
 
 use super::frames::IntScale;
 use super::part::{Part, Step};
-use super::stream::{bad, open_format, spec_change};
+use super::stream::{bad, open_format, spec_change, unsupported};
 use super::trims::Trims;
 use crate::error::Result;
 
@@ -16,6 +16,14 @@ use crate::error::Result;
 /// decoders need the packets before a position to give the right samples there:
 /// Opus asks for 80 ms, and an MP3 packet can use data of the nine before it.
 const PREROLL_MS: u64 = 260;
+
+/// An MP4 edit that starts at most this far ahead is reached by decoding, and
+/// one further off by a jump.
+const DECODE_AHEAD_SECS: usize = 2;
+
+/// The most often MP4 edits may open the file again in one pass. A small file
+/// can hold a long list of edits that no jump reaches.
+const MAX_REOPENS: u32 = 16;
 
 /// How [`AudioReader::open`] reads a file.
 #[derive(Debug, Clone, Copy, Default)]
@@ -61,7 +69,8 @@ pub struct AudioReader<'a> {
     sample_rate: u32,
     channels: u16,
     layout: Option<u64>,
-    /// Frames that the streams before this one of a joined file played.
+    /// Frames that the streams of a joined file before this one played, or the
+    /// edits of an MP4 track before the present one.
     base: u64,
     /// Decoded samples that did not play yet.
     held: Vec<f32>,
@@ -75,6 +84,8 @@ pub struct AudioReader<'a> {
     ended: bool,
     /// Another stream follows this one.
     another: bool,
+    /// Times that MP4 edits opened the file again since the last seek.
+    reopened: u32,
 }
 
 /// A file and its length, for symphonia.
@@ -141,7 +152,7 @@ impl<'a> AudioReader<'a> {
         let format = open_format(stream, options.hint)?;
         let part = Part::open(
             format.as_ref(),
-            trims,
+            trims.clone(),
             IntScale::FullScale,
             options.play_aac_core,
         )?;
@@ -161,6 +172,7 @@ impl<'a> AudioReader<'a> {
             play_from: 0,
             ended: false,
             another: false,
+            reopened: 0,
         };
         reader.start_part()?;
         if reader.sample_rate == 0 {
@@ -193,11 +205,10 @@ impl<'a> AudioReader<'a> {
     /// counts the present stream only.
     #[must_use]
     pub fn frames(&self) -> Option<u64> {
-        let window = self.part.window();
-        if let Some(keep) = window.keep {
-            return Some(keep as u64);
-        }
-        self.part.declared_frames.filter(|frames| *frames > 0)
+        self.part
+            .edited_frames()
+            .or(self.part.declared_frames)
+            .filter(|frames| *frames > 0)
     }
 
     /// Frame that the next [`read`](Self::read) starts with.
@@ -229,6 +240,8 @@ impl<'a> AudioReader<'a> {
             }
             if !self.ended && !self.edit_over() {
                 self.decode_packet()?;
+            } else if self.part.has_next_edit() {
+                self.next_edit()?;
             } else if self.another {
                 self.next_part()?;
             } else {
@@ -245,20 +258,23 @@ impl<'a> AudioReader<'a> {
         if frame == self.position() {
             return Ok(());
         }
+        self.reopened = 0;
         if !self.jump(frame) {
-            self.restart()?;
+            self.restart(0, 0)?;
         }
         // Only a restart is not at `frame` now. It decodes up to there.
         while self.position() < frame {
+            self.drop_played();
             let target = usize::try_from(frame - self.position()).unwrap_or(usize::MAX);
             let ready = self.ready_frames().min(target);
             if ready > 0 {
                 self.play_from += ready;
-                self.drop_played();
                 continue;
             }
             if !self.ended && !self.edit_over() {
                 self.decode_packet()?;
+            } else if self.part.has_next_edit() {
+                self.next_edit()?;
             } else if self.another {
                 self.next_part()?;
             } else {
@@ -268,17 +284,25 @@ impl<'a> AudioReader<'a> {
         Ok(())
     }
 
-    /// Jump near `frame` with the demuxer. `false` when only a restart gets there.
+    /// Jump to `frame` with the demuxer. `false` when only a restart gets there.
     fn jump(&mut self, frame: u64) -> bool {
-        let window = self.part.window();
-        let (Some(base), Some(format)) = (self.part.time_base, self.format.as_mut()) else {
-            return false;
+        let (edit, base) = match self.part.edit_at(frame) {
+            Some(at) => at,
+            None if !self.part.has_edits() && self.base == 0 => (0, 0),
+            None => return false,
         };
-        let Some(target) = usize::try_from(frame)
+        self.part.edit = edit;
+        self.base = base;
+        usize::try_from(frame - base)
             .ok()
-            .and_then(|frame| frame.checked_add(window.skip))
-            .filter(|_| self.base == 0 && window.keep.is_none_or(|keep| frame < keep as u64))
-        else {
+            .and_then(|frame| frame.checked_add(self.part.window().skip))
+            .is_some_and(|target| self.jump_in_part(target))
+    }
+
+    /// Jump to frame `target` of the stream, priming included. `false` leaves
+    /// the reader at no place: a restart must follow.
+    fn jump_in_part(&mut self, target: usize) -> bool {
+        let (Some(base), Some(format)) = (self.part.time_base, self.format.as_mut()) else {
             return false;
         };
         let preroll = if self.part.lossless {
@@ -329,8 +353,9 @@ impl<'a> AudioReader<'a> {
         true
     }
 
-    /// Open the file again at its start.
-    fn restart(&mut self) -> Result<()> {
+    /// Open the file again and go to the start of MP4 edit `edit`, before which
+    /// `base` frames play. Both are 0 for the start of the file.
+    fn restart(&mut self, edit: usize, base: u64) -> Result<()> {
         let format = self
             .format
             .take()
@@ -340,13 +365,38 @@ impl<'a> AudioReader<'a> {
         let format = open_format(stream, self.hint.as_deref())?;
         self.part = Part::open(
             format.as_ref(),
-            self.trims,
+            self.trims.clone(),
             IntScale::FullScale,
             self.play_aac_core,
         )?;
         self.format = Some(format);
-        self.base = 0;
+        self.part.edit = edit;
+        self.base = base;
         self.start_part()
+    }
+
+    /// Go on with the next edit of an MP4 track.
+    fn next_edit(&mut self) -> Result<()> {
+        let base = self.position();
+        self.part.edit += 1;
+        let start = self.part.window().skip;
+        let near = start
+            .checked_sub(self.held_at)
+            .is_some_and(|gap| gap <= self.sample_rate as usize * DECODE_AHEAD_SECS);
+        if !near && self.reopened == MAX_REOPENS {
+            self.part.edit -= 1;
+            return Err(unsupported(format!(
+                "the edit list needs the file opened again more than {MAX_REOPENS} times"
+            )));
+        }
+        self.base = base;
+        if near {
+            self.play_from = start;
+        } else if !self.jump_in_part(start) {
+            self.reopened += 1;
+            self.restart(self.part.edit, base)?;
+        }
+        Ok(())
     }
 
     /// Go on with the next stream of a joined file.
@@ -358,7 +408,7 @@ impl<'a> AudioReader<'a> {
             .ok_or_else(|| bad("the file did not open again after an error".to_string()))?;
         self.part = Part::open(
             format.as_ref(),
-            self.trims,
+            self.trims.clone(),
             IntScale::FullScale,
             self.play_aac_core,
         )?;
