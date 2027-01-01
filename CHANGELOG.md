@@ -6,6 +6,8 @@ Each release must have a non-empty section here before it can be tagged — `.gi
 
 ## [Unreleased]
 
+## [0.16.1] - 2027-01-01
+
 ### Added
 
 - Audio files can now be read piece by piece with exact seeking, so players and long recordings no longer need the whole file in memory.
@@ -16,7 +18,7 @@ Each release must have a non-empty section here before it can be tagged — `.gi
 ### Fixed
 
 - 32-bit stereo FLAC now gives an error. It decoded to noise before.
-- `denoise` keeps the last samples of a recording that is no whole number of hops long. Up to 255 of them came back as silence.
+- Denoising keeps the last samples of a recording that is no whole number of hops long. Up to 255 of them came back as silence.
 
 ## [0.16.0] - 2026-12-29
 
