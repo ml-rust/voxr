@@ -173,8 +173,8 @@ pub trait Graded {
     /// The take says its text.
     fn ok(&self) -> bool;
 
-    /// How far the take is from its text. `None` reads as JavaScript's
-    /// `undefined`: it never compares less, equal or greater.
+    /// How far the take is from its text. `None`, when no speech was
+    /// recognized, ranks behind every take that has a value.
     fn badness(&self) -> Option<f64>;
 
     /// Why the take fails. Empty when it passes.

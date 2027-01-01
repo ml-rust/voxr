@@ -73,7 +73,7 @@ impl<H: Hearing> TakeJudge for HeardJudge<H> {
     /// ([`pcm16_round_trip`]), and heard against the part's [`sayable`]
     /// text ([`heard_check`]). Each stray pause adds [`BAD_STRAY_PAUSE`] to
     /// the badness. Each tidy fault then fails the take, joins its reason
-    /// and adds one badness.
+    /// and adds one badness. A take with no words heard keeps none.
     fn judge(&mut self, spec: &TakeSpec, take: &Take) -> Result<JudgedTake> {
         let t = tidy(&take.samples, take.rate);
         let pops = repair_clicks(&t.samples, take.rate);
@@ -100,7 +100,9 @@ impl<H: Hearing> TakeJudge for HeardJudge<H> {
                 .filter(|w| !w.is_empty())
                 .collect();
             c.why = why.join(", ");
-            c.badness = Some(c.badness.unwrap_or(0.0) + t.faults.len() as f64);
+            // A take with no words must not gain a badness here, or it
+            // would beat a take that says most of its text.
+            c.badness = c.badness.map(|b| b + t.faults.len() as f64);
         }
         Ok(JudgedTake {
             heard,
@@ -164,6 +166,42 @@ mod tests {
         assert_eq!(j.why(), crate::glitch::CUT_OFF);
         assert_eq!(j.badness(), Some(1.0));
         assert_eq!(j.seed, 7.0);
+        Ok(())
+    }
+
+    #[test]
+    fn a_cut_off_take_with_no_words_gets_no_badness() -> Result<()> {
+        let samples: Vec<f32> = (0..24000).map(|i| 0.5 * (i as f32 * 0.05).sin()).collect();
+        let mut judge = HeardJudge {
+            hearing: ScriptedHearing {
+                default: vec![Transcribed {
+                    words: Vec::new(),
+                    looped: false,
+                    duration: 0.5,
+                }],
+                small: Vec::new(),
+                configured: Vec::new(),
+                calls: Vec::new(),
+            },
+            main: Recognizer::Default,
+            language: None,
+        };
+        let spec = TakeSpec {
+            index: 0,
+            text: "Hello there.".to_string(),
+            seed: 7.0,
+            delivery: None,
+        };
+        let j = judge.judge(
+            &spec,
+            &Take {
+                samples,
+                rate: 48000,
+            },
+        )?;
+        assert!(!j.ok());
+        assert!(j.why().contains(crate::glitch::CUT_OFF));
+        assert_eq!(j.badness(), None);
         Ok(())
     }
 

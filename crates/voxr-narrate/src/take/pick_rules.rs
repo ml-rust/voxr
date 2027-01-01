@@ -15,11 +15,14 @@ pub(super) fn reroll_seed(random: f64) -> f64 {
     REROLL_BASE + (random * REROLL_SPAN).floor()
 }
 
-/// `a < b`, or `a <= b` when `or_equal`, with `None` as JavaScript's
-/// `undefined`: every comparison with it is false.
+/// `a < b`, or `a <= b` when `or_equal`. `None`, a take with no speech in
+/// it, never beats another take and loses to any take that has a badness.
 pub(super) fn beats(a: Option<f64>, b: Option<f64>, or_equal: bool) -> bool {
-    let (a, b) = (a.unwrap_or(f64::NAN), b.unwrap_or(f64::NAN));
-    a < b || (or_equal && a <= b)
+    match (a, b) {
+        (Some(a), Some(b)) => a < b || (or_equal && a <= b),
+        (Some(_), None) => true,
+        (None, _) => false,
+    }
 }
 
 /// The request for `spec`'s take, spoken as `text`. An empty run style is
@@ -47,9 +50,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn undefined_badness_never_compares() {
+    fn a_take_without_badness_ranks_last() {
         assert!(!beats(None, Some(1.0), true));
-        assert!(!beats(Some(1.0), None, true));
+        assert!(beats(Some(1.0), None, false));
+        assert!(!beats(None, None, true));
         assert!(beats(Some(1.0), Some(1.0), true));
         assert!(!beats(Some(1.0), Some(1.0), false));
     }
