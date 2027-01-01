@@ -145,6 +145,42 @@ fn the_limiting_cap_is_honoured_even_at_the_cost_of_the_target() {
 }
 
 #[test]
+fn the_limiting_cap_holds_for_the_whole_chain() {
+    // Every other stage off, so output over input is the gain each sample got:
+    // the full gain away from the peaks, less wherever the limiter acted.
+    let input = peaky_take(RATE as usize * 6);
+    let cap = 2.0;
+    let (out, r) = enhance(
+        &input,
+        RATE,
+        EnhanceOptions {
+            highpass_hz: 0.0,
+            denoise: None,
+            bass_boost_db: 0.0,
+            presence_db: 0.0,
+            target_lufs: -6.0,
+            max_limiting_db: cap,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let mut gains: Vec<f64> = input
+        .iter()
+        .zip(&out)
+        .filter(|(x, _)| x.abs() > 1e-3)
+        .map(|(&x, &y)| 20.0 * (y as f64 / x as f64).log10())
+        .collect();
+    gains.sort_by(f64::total_cmp);
+    let full = gains[gains.len() - 1];
+    let sustained = full - gains[gains.len() / 100];
+    assert!(
+        sustained <= cap + 0.2,
+        "limited {sustained:.2} dB sustained against a {cap} dB cap, reported as {:.2}",
+        r.limiter_reduction_db
+    );
+}
+
+#[test]
 fn a_raw_take_comes_out_at_the_target_and_under_the_ceiling() {
     let (out, report) = enhance(
         &raw_take(RATE as usize * 6),

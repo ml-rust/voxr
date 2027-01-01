@@ -6,6 +6,10 @@ Each release must have a non-empty section here before it can be tagged — `.gi
 
 ## [Unreleased]
 
+### Fixed
+
+- Loudness enhancement keeps all its limiting within `max_limiting_db`, so recordings with sharp peaks are no longer squashed harder than allowed.
+
 ## [0.16.2] - 2027-01-01
 
 ### Fixed
