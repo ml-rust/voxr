@@ -311,6 +311,27 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_good_take_replaces_a_first_one_with_no_speech() -> Result<()> {
+        let chosen = HashMap::new();
+        let (mut e, mut j, mut s): (ScriptedEngine, ScriptedJudge, MemoryStore) =
+            Default::default();
+        let text = "One two three four.";
+        let seed = text_seed(text, 7.0);
+        j.score(text, seed, false, None);
+        j.score(text, seed + 1000.0, true, Some(0.0));
+        let mut tl = TakeLoop {
+            setup: setup(&chosen),
+            engine: &mut e,
+            judge: &mut j,
+            store: &mut s,
+        };
+        let best = tl.pick(&parts(text)?, &[], &mut sequence(vec![]), &mut Vec::new())?;
+        assert_eq!(best[0].seed, seed + 1000.0);
+        assert!(best[0].verdict.ok);
+        Ok(())
+    }
+
+    #[test]
     fn a_reroll_tie_replaces_the_recorded_take() -> Result<()> {
         let text = "Hello there, friend.";
         let chosen = HashMap::from([(text.to_string(), 555.0)]);

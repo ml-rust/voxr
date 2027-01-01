@@ -6,6 +6,10 @@ Each release must have a non-empty section here before it can be tagged — `.gi
 
 ## [Unreleased]
 
+### Fixed
+
+- A part whose first take has no speech in it keeps a later take that does. The silent take was kept before.
+
 ## [0.16.1] - 2027-01-01
 
 ### Added
