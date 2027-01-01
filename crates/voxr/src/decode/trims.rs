@@ -11,7 +11,7 @@ const MP4_EXTENSIONS: [&str; 6] = ["mp4", "m4a", "m4v", "mov", "3gp", "m4b"];
 /// File extensions of the Matroska family, whose blocks mark padding.
 const MKV_EXTENSIONS: [&str; 3] = ["mkv", "webm", "mka"];
 
-/// The first audio track's first edit that plays media.
+/// One edit of the first audio track that plays media.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct Edit {
     /// Media time the edit starts at, in the track's timescale: the
@@ -27,16 +27,30 @@ pub(super) struct Edit {
 }
 
 impl Edit {
-    /// The first edit of `list` that plays media, in a track of `media_scale`.
-    fn first_of(list: &EditList, media_scale: u32) -> Option<Self> {
-        list.entries.iter().find_map(|entry| {
-            u64::try_from(entry.media_time).ok().map(|skip| Self {
+    /// The edits of `list` that play media, in order, in a track of
+    /// `media_scale`. One that plays to the end is the last.
+    fn all_of(list: &EditList, media_scale: u32) -> Vec<Self> {
+        let mut edits: Vec<Self> = Vec::new();
+        for entry in &list.entries {
+            let Ok(skip) = u64::try_from(entry.media_time) else {
+                continue;
+            };
+            // A rate of 0 holds one picture, which has no sound. The first
+            // edit is played whatever its rate says.
+            if entry.media_rate == 0 && !edits.is_empty() {
+                continue;
+            }
+            edits.push(Self {
                 skip,
                 media_scale,
                 keep: entry.segment_duration,
                 movie_scale: list.movie_timescale,
-            })
-        })
+            });
+            if entry.segment_duration == 0 {
+                break;
+            }
+        }
+        edits
     }
 
     /// Frames to skip at the start, at `rate`.
@@ -79,10 +93,10 @@ fn or_none<T>(read: containr::Result<Option<T>>) -> Option<T> {
 
 /// What the container says, read apart from symphonia: what to trim, and
 /// a WAV file's channel layout.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Default)]
 pub(super) struct Trims {
-    /// An MP4 audio track's edit.
-    pub(super) edit: Option<Edit>,
+    /// An MP4 audio track's edits, in the order they play.
+    pub(super) edits: Vec<Edit>,
     /// An MP4 audio track's timescale. An AAC track that plays at its core
     /// rate carries no SBR: HE-AAC's track counts at the doubled rate.
     pub(super) media_scale: Option<u32>,
@@ -116,9 +130,10 @@ impl Trims {
         if head.get(4..8) == Some(b"ftyp") || named(&MP4_EXTENSIONS) {
             let track = or_none(mp4::first_track_timing(&mut *r, TrackKind::Audio));
             Self {
-                edit: track
+                edits: track
                     .as_ref()
-                    .and_then(|t| Edit::first_of(&t.edit_list, t.timescale)),
+                    .map(|t| Edit::all_of(&t.edit_list, t.timescale))
+                    .unwrap_or_default(),
                 media_scale: track.map(|t| t.timescale),
                 ..Self::default()
             }
@@ -214,8 +229,8 @@ mod tests {
     }
 
     fn assert_skips_its_priming(trims: Trims) {
-        let Some(edit) = trims.edit else {
-            panic!("no edit read");
+        let [edit] = trims.edits[..] else {
+            panic!("expected one edit, read {:?}", trims.edits);
         };
         assert_eq!(edit.skip_frames(48_000), 1024);
         assert_eq!(edit.keep_frames(48_000), Some(96_000));
@@ -237,11 +252,32 @@ mod tests {
     #[test]
     fn a_file_with_no_audio_track_gives_no_edit() {
         let trims = trims_of(&mp4_file(b"vide", &[]), None);
-        assert_eq!(trims.edit, None);
+        assert!(trims.edits.is_empty());
         assert_eq!(trims.media_scale, None);
         let trims = trims_of(b"not an mp4", Some("m4a"));
-        assert_eq!(trims.edit, None);
+        assert!(trims.edits.is_empty());
         assert_eq!(trims.media_scale, None);
+    }
+
+    #[test]
+    fn edits_without_sound_are_left_out() {
+        let entry = |segment_duration, media_time, media_rate| containr::EditEntry {
+            segment_duration,
+            media_time,
+            media_rate,
+        };
+        let list = EditList {
+            movie_timescale: 1000,
+            entries: vec![
+                entry(5, containr::EditEntry::EMPTY_MEDIA_TIME, 0x10000),
+                entry(10, 100, 0x10000),
+                entry(20, 200, 0),
+                entry(0, 300, 0x10000),
+                entry(40, 400, 0x10000),
+            ],
+        };
+        let starts: Vec<u64> = Edit::all_of(&list, 48_000).iter().map(|e| e.skip).collect();
+        assert_eq!(starts, [100, 300]);
     }
 
     #[test]

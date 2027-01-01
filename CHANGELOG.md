@@ -6,6 +6,10 @@ Each release must have a non-empty section here before it can be tagged — `.gi
 
 ## [Unreleased]
 
+### Fixed
+
+- `decode` and `AudioReader` play every edit of an MP4 or MOV audio track. A recording with its middle cut out ended at the cut.
+
 ## [0.16.1] - 2027-01-01
 
 ### Added
