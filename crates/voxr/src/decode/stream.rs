@@ -190,7 +190,10 @@ fn keep_parts(
             "the edit list plays {total} frames of a track of {frames}, more than {MAX_REPEATS} times over"
         )));
     }
-    let mut kept = Vec::with_capacity(total * channels);
+    let cap = total
+        .checked_mul(channels)
+        .ok_or_else(|| unsupported("the edit list is too large for memory".to_string()))?;
+    let mut kept = Vec::with_capacity(cap);
     for part in parts {
         kept.extend_from_slice(&samples[part.start * channels..part.end * channels]);
     }

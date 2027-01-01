@@ -89,8 +89,9 @@ impl<H: Hearing> TakeJudge for HeardJudge<H> {
         )?;
         if !heard.pauses.is_empty() {
             let c = &mut heard.check;
-            c.badness =
-                Some(c.badness.unwrap_or(0.0) + BAD_STRAY_PAUSE * heard.pauses.len() as f64);
+            c.badness = c
+                .badness
+                .map(|b| b + BAD_STRAY_PAUSE * heard.pauses.len() as f64);
         }
         if !t.faults.is_empty() {
             let c = &mut heard.check;
