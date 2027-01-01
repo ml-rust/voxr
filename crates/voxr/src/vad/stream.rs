@@ -510,8 +510,15 @@ impl VadStreamSegmenter {
             self.trailing_silence_samples = 0;
         }
 
+        // The chunk that completes the pause can also cross the cap. Only
+        // silence is cut off here; speech past the cap is split below.
+        let past_cap = self
+            .max_speech_samples
+            .map_or(0, |max| self.speech_buf.len().saturating_sub(max));
+
         if self.trailing_silence_samples > 0
             && self.trailing_silence_samples >= self.hangover_silence_samples
+            && past_cap <= self.trailing_silence_samples
         {
             let speech_duration = self
                 .speech_buf
@@ -532,6 +539,8 @@ impl VadStreamSegmenter {
                 });
             }
 
+            let silence = self.speech_buf.split_off(self.speech_buf.len() - past_cap);
+            self.pre_roll.push_slice(&silence);
             let audio = std::mem::take(&mut self.speech_buf);
             let start_sample = self.segment_start_sample;
             let end_sample = start_sample + audio.len();
@@ -1107,6 +1116,44 @@ mod tests {
                 end_sample: 700,
             })
         );
+    }
+
+    #[test]
+    fn a_pause_that_ends_past_the_cap_stays_within_it() {
+        // 1000 Hz, 100 samples/chunk. The fourth chunk completes the 200 ms
+        // pause and crosses the 350 ms cap.
+        let opts = VadStreamOptions {
+            threshold: 0.5,
+            neg_threshold: Some(0.35),
+            onset_frames: 1,
+            pre_roll_ms: 100,
+            hangover_silence_ms: 200,
+            min_speech_ms: 100,
+            max_speech_ms: Some(350),
+        };
+        let mut seg = VadStreamSegmenter::new(1000, 100, opts).unwrap();
+
+        seg.push(0.9, &ramp_chunk(0, 100)).unwrap();
+        seg.push(0.9, &ramp_chunk(100, 100)).unwrap();
+        seg.push(0.1, &ramp_chunk(200, 100)).unwrap();
+        let VadStreamEvent::SpeechEnd {
+            audio,
+            start_sample,
+            end_sample,
+        } = seg.push(0.1, &ramp_chunk(300, 100)).unwrap()
+        else {
+            panic!("the pause should end the segment");
+        };
+        assert_eq!((audio.len(), start_sample, end_sample), (350, 0, 350));
+        assert!(!seg.is_in_speech());
+
+        // The silence past the cap is the pre-roll of the next utterance.
+        let VadStreamEvent::SpeechStart { audio, .. } =
+            seg.push(0.9, &ramp_chunk(400, 100)).unwrap()
+        else {
+            panic!("speech should start again");
+        };
+        assert_eq!(audio, ramp_chunk(350, 150));
     }
 
     #[test]

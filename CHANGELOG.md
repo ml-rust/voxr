@@ -6,6 +6,10 @@ Each release must have a non-empty section here before it can be tagged — `.gi
 
 ## [Unreleased]
 
+### Fixed
+
+- `VadStreamSegmenter` keeps an utterance within `max_speech_ms` when its closing pause ends past the cap. It returned up to one chunk more.
+
 ## [0.16.1] - 2027-01-01
 
 ### Added
