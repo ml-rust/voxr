@@ -6,9 +6,13 @@ Each release must have a non-empty section here before it can be tagged — `.gi
 
 ## [Unreleased]
 
+## [0.16.2] - 2027-01-01
+
 ### Fixed
 
-- `decode` and `AudioReader` play every edit of an MP4 or MOV audio track. A recording with its middle cut out ended at the cut.
+- MP4 and MOV audio tracks now play every edit in order, so recordings with a middle section cut out no longer stop at the cut.
+- Streaming voice detection keeps each utterance within the configured maximum length when its closing pause finishes past that limit.
+- Narration keeps a later take with speech when the first take has none, instead of keeping the silent take.
 
 ## [0.16.1] - 2027-01-01
 
