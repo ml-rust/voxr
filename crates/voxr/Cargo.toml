@@ -75,7 +75,7 @@ symphonia = { version = "0.6", optional = true, default-features = false, featur
 
 # Opus, the codec of most WebM audio, which symphonia does not decode: a
 # pure-Rust decoder registered with symphonia's codecs.
-opus-rs = { version = "0.1", optional = true }
+opus-rs = { version = "0.1.42", optional = true }
 # The trims ffmpeg applies and symphonia does not: an MP4 edit list and
 # timescale, a Matroska codec delay and discard padding. symphonia still
 # demuxes the packets.

@@ -6,6 +6,10 @@ Each release must have a non-empty section here before it can be tagged — `.gi
 
 ## [Unreleased]
 
+### Fixed
+
+- Opus audio that switches between stereo and mono no longer plays a moment of old sound after the switch.
+
 ## [0.16.2] - 2027-01-01
 
 ### Fixed
