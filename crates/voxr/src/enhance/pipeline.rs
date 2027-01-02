@@ -271,11 +271,13 @@ const IDLE_LIMITER_REPORT: LimiterReport = LimiterReport {
 
 /// Gain to the loudness target, holding the ceiling with the limiter.
 ///
-/// Limiting lowers loudness, so one pass undershoots. Each further pass closes
-/// the remaining gap; three is enough to converge to well inside 0.1 LU, and a
-/// fixed count keeps the stage from looping on a signal it cannot lift.
+/// Limiting lowers loudness, so one pass undershoots. Each further pass raises
+/// the gain by what is still missing, and a fixed count keeps the stage from
+/// looping on a signal it cannot lift. Every pass limits the input afresh:
+/// limiting an already limited signal again would add its reduction to the
+/// first one's, past the cap and past what the report says.
 ///
-/// Returns the samples and what the limiter did in total.
+/// Returns the samples and what the limiter did.
 fn reach_target(
     mut samples: Vec<f32>,
     rate: u32,
@@ -301,50 +303,47 @@ fn reach_target(
         window_ms,
     };
 
-    let mut total = IDLE_LIMITER_REPORT;
-    for iter in 0..6 {
-        let lufs = if iter == 0 {
-            current_lufs
-        } else {
-            integrated_lufs(&samples, rate)?
-        };
+    let mut gain_db = 0.0;
+    let mut lufs = current_lufs;
+    let mut reached: Option<(Vec<f32>, LimiterReport)> = None;
+    for _ in 0..6 {
         if !lufs.is_finite() || (lufs - opts.target_lufs).abs() < 0.1 {
             break;
         }
-        let wanted_db = opts.target_lufs - lufs;
-        let (stepped, report) = largest_step_within_cap(&samples, rate, wanted_db, lim, opts);
-        // A pass that moves nothing means the cap is already binding; another
-        // would compute the same thing again.
-        if stepped == samples {
+        let wanted_db = gain_db + opts.target_lufs - lufs;
+        let step = largest_gain_within_cap(&samples, rate, gain_db, wanted_db, lim, opts);
+        let Some((out, report, capped)) = step else {
+            break;
+        };
+        // The cap is binding: another pass would only find the same gain.
+        if capped {
+            reached = Some((out, report));
             break;
         }
-        samples = stepped;
-        total = LimiterReport {
-            max_reduction_db: total.max_reduction_db.max(report.max_reduction_db),
-            sustained_reduction_db: total
-                .sustained_reduction_db
-                .max(report.sustained_reduction_db),
-            fraction_reduced: total.fraction_reduced.max(report.fraction_reduced),
-        };
+        gain_db = wanted_db;
+        lufs = integrated_lufs(&out, rate)?;
+        reached = Some((out, report));
     }
-    Ok((samples, total))
+    Ok(reached.unwrap_or((samples, IDLE_LIMITER_REPORT)))
 }
 
-/// Apply as much of `wanted_db` as the limiting cap allows.
+/// `samples` with as much of `wanted_db` of gain as the limiting cap allows,
+/// and whether the cap held it back. `None` when no gain above `from_db`, the
+/// gain already known to be within the cap, is.
 ///
 /// The limiter's gain reduction rises monotonically with the gain fed to it,
 /// so the largest acceptable gain is found by bisection. Ten halvings settle a
 /// 30 dB span to under 0.03 dB, far finer than the 0.1 LU the caller stops at.
 ///
-/// A reduction of gain — `wanted_db` below zero — never engages the limiter,
-/// so it is applied whole.
-fn largest_step_within_cap(
+/// A gain at or below `from_db` is applied whole.
+fn largest_gain_within_cap(
     samples: &[f32],
     rate: u32,
+    from_db: f64,
     wanted_db: f64,
     lim: LimiterOptions,
     opts: &EnhanceOptions,
-) -> (Vec<f32>, LimiterReport) {
+) -> Option<(Vec<f32>, LimiterReport, bool)> {
     let mut scaled = Vec::with_capacity(samples.len());
     let mut attempt = |db: f64| {
         let gain = 10f64.powf(db / 20.0);
@@ -353,31 +352,24 @@ fn largest_step_within_cap(
         limit(&scaled, rate, lim)
     };
 
-    if wanted_db <= 0.0 {
-        return attempt(wanted_db);
-    }
-
     let (full, full_report) = attempt(wanted_db);
-    if full_report.sustained_reduction_db <= opts.max_limiting_db {
-        return (full, full_report);
+    if wanted_db <= from_db || full_report.sustained_reduction_db <= opts.max_limiting_db {
+        return Some((full, full_report, false));
     }
 
-    let (mut lo, mut hi) = (0.0f64, wanted_db);
+    let (mut lo, mut hi) = (from_db, wanted_db);
     let mut best = None;
     for _ in 0..10 {
         let mid = 0.5 * (lo + hi);
         let (out, r) = attempt(mid);
         if r.sustained_reduction_db <= opts.max_limiting_db {
-            best = Some((out, r));
+            best = Some((out, r, true));
             lo = mid;
         } else {
             hi = mid;
         }
     }
-    match best {
-        Some(pair) => pair,
-        None => (samples.to_vec(), IDLE_LIMITER_REPORT),
-    }
+    best
 }
 
 /// The requested gain, reduced so the sample peak stays under the ceiling.
